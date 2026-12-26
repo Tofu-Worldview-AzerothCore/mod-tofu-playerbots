@@ -83,6 +83,9 @@ constexpr float WATCHED_DISTANCE = 100.0f;  // a bot with a player this close do
 constexpr uint32 MOUNT_LEVEL = 20;
 constexpr uint32 NO_BRACKET_WINDOW = 5;  // levels, in a zone without a bracket
 
+constexpr uint32 SMALL_GOLD = 10 * SILVER;  // per level of the character: prizes and small debts
+constexpr uint32 GUESSES = 3;  // for a riddle
+
 constexpr uint32 FIRST_ROLL = 100;
 constexpr uint32 MIN_PURSE = 10 * SILVER;  // no death roller comes to a character with less
 
@@ -99,20 +102,43 @@ enum class Kind : uint8
 {
     BUFFER,
     ROLLER,
+    RIDDLER,
 };
-constexpr char const* KIND_NAMES[] = {"buffer", "death roller"};
+
+enum class Side : uint8
+{
+    OWN,  // of the character's faction
+    OTHER,
+    ANY,
+};
+
+// By Kind. `key` is the event's section in the lines file, `command` what .playerbots seek calls it.
+struct Event
+{
+    char const* name;
+    char const* command;
+    char const* key;
+    char const* weightKey;
+    Side side;
+};
+constexpr std::array EVENTS = {
+    Event{"buffer", "buffer", "buffer", "BufferWeight", Side::OWN},
+    Event{"death roller", "roller", "death_roller", "RollerWeight", Side::OTHER},
+    Event{"riddler", "riddler", "riddler", "RiddlerWeight", Side::ANY},
+};
 
 enum class Phase : uint8
 {
     ARRIVING,     // the teleport
     APPROACHING,  // rides up
     TALKING,      // says its lines
-    GREETED,      // roller: waits for any answer
+    GREETED,      // waits for any answer
     ASKED,        // roller: explains the rules and waits for yes or no
     STAKE,        // roller: waits for the character to name its stake
     THEIR_ROLL,
     OWN_ROLL,
     RUNNING,  // roller: off with the gold
+    GUESS,    // riddler: waits for the answer
     LEAVING,
 };
 
@@ -149,7 +175,7 @@ struct Settings
     bool enabled = false;
     float hoursPerVisit = 21.0f;
     uint32 maxStake = 100 * GOLD;
-    uint32 weights[2] = {1, 1};  // by Kind
+    std::array<uint32, EVENTS.size()> weights{};
 };
 
 struct Visit
@@ -173,6 +199,9 @@ struct Visit
     SpellInfo const* spell = nullptr;
     uint32 stake = 0;  // copper, 0 until it is down
     uint32 range = FIRST_ROLL;
+    uint32 gold = 0;     // copper, SMALL_GOLD for the character's level
+    LineBook::Texts riddle;  // the riddle, a hint, and the accepted answers
+    uint32 guesses = 0;
 };
 
 struct Input
@@ -203,6 +232,17 @@ constexpr char const* LINES_FILE = "modules/tofu_bot_lines/visits.yml";  // in t
 std::vector<std::string> const LINE_KEYS = {
     "buffer.stories",
     "buffer.goodbyes",
+    "riddler.greetings",
+    "riddler.refused_greeting",
+    "riddler.warn_greeting",
+    "riddler.leave_greeting",
+    "riddler.riddles",
+    "riddler.wrong",
+    "riddler.hint",
+    "riddler.warn_guess",
+    "riddler.leave_guess",
+    "riddler.right",
+    "riddler.lost",
     "death_roller.greetings",
     "death_roller.rules",
     "death_roller.ask_again",
@@ -240,6 +280,11 @@ std::vector<std::string> const LINE_KEYS = {
     "death_roller.letters.bags_full.body"};
 
 LineBook g_Lines;  // world thread only; empty until a good file was read, and no visit starts before that
+
+std::string Key(Visit const& visit, std::string const& entry)
+{
+    return std::string(EVENTS[uint8(visit.kind)].key) + "." + entry;
+}
 
 // One version of an entry.
 LineBook::Texts const& Pick(std::string const& key)
@@ -413,14 +458,20 @@ void Dismount(Player* bot)
 
 std::string Fill(Visit const& visit, std::string const& text)
 {
+    auto const riddle = [&visit](std::size_t part) { return part < visit.riddle.size() ? visit.riddle[part] : ""; };
     return FillIn(text, {{"max", Money(g_Settings.maxStake)},
                          {"stake", Money(visit.stake)},
                          {"roll", std::to_string(visit.range)},
+                         {"gold", Money(visit.gold)},
+                         {"hint", riddle(1)},
+                         {"answer", FirstAnswer(riddle(2))},
                          {"bot", visit.botName}});
 }
 
-void Say(Visit const& visit, Player* bot, std::string const& key)
+// `entry` of the event's own section.
+void Say(Visit const& visit, Player* bot, std::string const& entry)
 {
+    std::string const key = Key(visit, entry);
     for (std::string const& text : Pick(key))
         bot->Say(Fill(visit, text), LANG_UNIVERSAL);
 }
@@ -586,6 +637,12 @@ void Release(Visit& visit, Player* bot, bool home)
     }
 }
 
+// Nobody comes for gold the character does not have.
+bool CanAfford(Player* player, Kind kind)
+{
+    return kind != Kind::ROLLER || player->GetMoney() >= MIN_PURSE;
+}
+
 // Tries to start a visit. Returns why not, or nothing.
 std::string Start(Player* player, std::optional<Kind> forced)
 {
@@ -598,7 +655,7 @@ std::string Start(Player* player, std::optional<Kind> forced)
         Buff buff;
         SpellInfo const* spell;
     };
-    std::vector<Choice> choices[2];
+    std::array<std::vector<Choice>, EVENTS.size()> choices;
     for (uint32 guid : sRandomPlayerbotMgr.TofuBotSet())
     {
         if (!TofuPopulation::HasRole(guid, TofuPopulation::Role::NORMAL))
@@ -607,24 +664,30 @@ std::string Start(Player* player, std::optional<Kind> forced)
         if (!bot || IsSeeking(bot) || !FitsZone(bot, player) || !IsFree(bot))
             continue;
 
-        if (bot->GetTeamId() != player->GetTeamId())
-            choices[1].push_back({bot, {}, nullptr});
-        else
+        bool const own = bot->GetTeamId() == player->GetTeamId();
+        for (std::size_t i = 0; i < EVENTS.size(); ++i)
         {
+            if (EVENTS[i].side != Side::ANY && own != (EVENTS[i].side == Side::OWN))
+                continue;
             Choice choice{bot, {}, nullptr};
-            if (PickBuff(bot, player, choice.buff, choice.spell))
-                choices[0].push_back(choice);
+            if (Kind(i) != Kind::BUFFER || PickBuff(bot, player, choice.buff, choice.spell))
+                choices[i].push_back(choice);
         }
     }
-    if (player->GetMoney() < MIN_PURSE)
-        choices[1].clear();
 
-    uint32 weights[2];
-    for (uint32 i = 0; i < 2; ++i)
-        weights[i] = choices[i].empty() || (forced && uint32(*forced) != i) ? 0 : forced ? 1 : g_Settings.weights[i];
-    if (!(weights[0] + weights[1]))
-        return "no bot that fits this zone is free";
-    uint32 const kind = urand(1, weights[0] + weights[1]) <= weights[0] ? 0 : 1;
+    uint32 total = 0;
+    std::array<uint32, EVENTS.size()> weights{};
+    for (std::size_t i = 0; i < EVENTS.size(); ++i)
+    {
+        if (!choices[i].empty() && CanAfford(player, Kind(i)) && (!forced || *forced == Kind(i)))
+            weights[i] = forced ? 1 : g_Settings.weights[i];
+        total += weights[i];
+    }
+    if (!total)
+        return "no bot that fits this zone is free, or you carry too little gold";
+    uint32 kind = 0;
+    for (uint32 roll = urand(1, total); roll > weights[kind]; ++kind)
+        roll -= weights[kind];
 
     float x, y, z;
     if (!FindSpot(player, x, y, z))
@@ -642,10 +705,8 @@ std::string Start(Player* player, std::optional<Kind> forced)
     visit.home = bot->GetWorldLocation();
     visit.buff = choice.buff;
     visit.spell = choice.spell;
-    if (visit.kind == Kind::BUFFER)
-        visit.lines = Pick("buffer.stories");
-    else
-        visit.lines = Pick("death_roller.greetings");
+    visit.gold = SMALL_GOLD * player->GetLevel();
+    visit.lines = Pick(Key(visit, visit.kind == Kind::BUFFER ? "stories" : "greetings"));
 
     {
         std::unique_lock lock(g_SeekerMutex);
@@ -672,7 +733,7 @@ std::string Start(Player* player, std::optional<Kind> forced)
     }
 
     LOG_INFO("playerbots", "TofuSeek: {} (level {}) visits {} (level {}) in zone {} as {}{}.", bot->GetName(),
-             bot->GetLevel(), player->GetName(), player->GetLevel(), player->GetZoneId(), KIND_NAMES[kind],
+             bot->GetLevel(), player->GetName(), player->GetLevel(), player->GetZoneId(), EVENTS[kind].name,
              visit.spell ? Acore::StringFormat(" with spell {}", visit.spell->Id) : "");
     g_Visits.push_back(std::move(visit));
     return "";
@@ -761,8 +822,8 @@ bool TakeStake(Visit& visit, Player* bot, Player* player, std::string const& tex
     uint32 const gold = ReadMoney(text);
     if (!gold || gold > g_Settings.maxStake || !player->HasEnoughMoney(gold))
     {
-        Say(visit, bot, !gold ? "death_roller.stake_unclear"
-                              : gold > g_Settings.maxStake ? "death_roller.stake_too_high" : "death_roller.stake_too_poor");
+        Say(visit, bot, !gold ? "stake_unclear"
+                              : gold > g_Settings.maxStake ? "stake_too_high" : "stake_too_poor");
         return false;
     }
 
@@ -799,25 +860,25 @@ void BotLost(Visit& visit, Player* bot, Player* player)
     if (roll < PAYS_FULL_PCT)
     {
         Log(visit, "lost and pays");
-        Say(visit, bot, "death_roller.pays");
+        Say(visit, bot, "pays");
         Pay(visit, bot, player, visit.stake * 2);
     }
     else if ((roll -= PAYS_FULL_PCT) < PAYS_PART_PCT)
     {
         Log(visit, "lost and pays a part");
-        Say(visit, bot, "death_roller.pays_part");
+        Say(visit, bot, "pays_part");
         Pay(visit, bot, player, std::max<uint32>(1, visit.stake * 2 / 100 * PART_PCT + visit.stake * 2 % 100 * PART_PCT / 100));
     }
     else if ((roll -= PAYS_PART_PCT) < PAYS_ITEM_PCT)
     {
         Log(visit, "lost and pays with a treasure");
-        Say(visit, bot, "death_roller.pays_item");
+        Say(visit, bot, "pays_item");
         GiveTreasure(visit, player);
     }
     else
     {
         Log(visit, "lost and runs");
-        Say(visit, bot, "death_roller.runs");
+        Say(visit, bot, "runs");
         Follow(visit, bot, player, false);
         SetPvP(bot, true);
         SetPhase(visit, Phase::RUNNING);
@@ -828,19 +889,19 @@ void BotLost(Visit& visit, Player* bot, Player* player)
     StartLeaving(visit, bot, player);
 }
 
-void PlayerLost(Visit& visit, Player* bot, Player* player, std::string const& key)
+void PlayerLost(Visit& visit, Player* bot, Player* player, std::string const& entry)
 {
     Log(visit, "won the stake");
-    Say(visit, bot, key);
+    Say(visit, bot, entry);
     ClearStake(visit);
     StartLeaving(visit, bot, player);
 }
 
-// The game does not happen.
-void Decline(Visit& visit, Player* bot, Player* player, std::string const& key, char const* why)
+// The visit ends with these words.
+void Decline(Visit& visit, Player* bot, Player* player, std::string const& entry, char const* why)
 {
     Log(visit, why);
-    Say(visit, bot, key);
+    Say(visit, bot, entry);
     StartLeaving(visit, bot, player);
 }
 
@@ -862,21 +923,24 @@ bool LosesPatience(Visit& visit, Player* bot, Player* player)
         case Phase::THEIR_ROLL:
             wait = "roll";
             break;
+        case Phase::GUESS:
+            wait = "guess";
+            break;
         default:
             return false;
     }
     if (visit.inPhase >= ANSWER_MS)
     {
         if (visit.stake)
-            PlayerLost(visit, bot, player, "death_roller.forfeit");
+            PlayerLost(visit, bot, player, "forfeit");
         else
-            Decline(visit, bot, player, "death_roller.leave_" + wait, "leaves, no answer");
+            Decline(visit, bot, player, "leave_" + wait, "leaves, no answer");
         return true;
     }
     if (visit.inPhase >= WARN_MS && !visit.warned)
     {
         visit.warned = true;
-        Say(visit, bot, "death_roller.warn_" + wait);
+        Say(visit, bot, "warn_" + wait);
     }
     return false;
 }
@@ -895,7 +959,7 @@ void Talk(Visit& visit, Player* bot, Player* player)
             {
                 visit.greeted = true;
                 bot->Say(Fill(visit, visit.lines[visit.line++]), LANG_UNIVERSAL);
-                if (visit.kind == Kind::ROLLER && visit.line == visit.lines.size())
+                if (visit.kind != Kind::BUFFER && visit.line == visit.lines.size())
                     SetPhase(visit, Phase::GREETED);
             }
             else if (visit.line == visit.lines.size())
@@ -906,17 +970,23 @@ void Talk(Visit& visit, Player* bot, Player* player)
             }
             else
             {
-                Say(visit, bot, "buffer.goodbyes");
+                Say(visit, bot, "goodbyes");
                 StartLeaving(visit, bot, player);
             }
             return;
 
         case Phase::GREETED:
             if (Read(input.text) == Answer::NO)
-                Decline(visit, bot, player, "death_roller.refused_greeting", "leaves, not interested");
+                Decline(visit, bot, player, "refused_greeting", "leaves, not interested");
+            else if (!input.text.empty() && visit.kind == Kind::RIDDLER)
+            {
+                visit.riddle = Pick(Key(visit, "riddles"));
+                bot->Say(visit.riddle.front(), LANG_UNIVERSAL);
+                SetPhase(visit, Phase::GUESS);
+            }
             else if (!input.text.empty())
             {
-                visit.lines = Pick("death_roller.rules");
+                visit.lines = Pick(Key(visit, "rules"));
                 visit.line = 0;
                 SetPhase(visit, Phase::ASKED);
                 visit.sinceStep = LINE_MS;
@@ -929,11 +999,11 @@ void Talk(Visit& visit, Player* bot, Player* player)
             Answer const answer = Read(input.text);
             if (answer == Answer::YES)
             {
-                Say(visit, bot, "death_roller.ask_stake");
+                Say(visit, bot, "ask_stake");
                 SetPhase(visit, Phase::STAKE);
             }
             else if (answer == Answer::NO)
-                Decline(visit, bot, player, "death_roller.refused_game", "leaves, no game");
+                Decline(visit, bot, player, "refused_game", "leaves, no game");
             else if (visit.line < visit.lines.size())
             {
                 if (visit.sinceStep < LINE_MS)
@@ -944,7 +1014,7 @@ void Talk(Visit& visit, Player* bot, Player* player)
             }
             else if (answer == Answer::UNCLEAR)
             {
-                Say(visit, bot, "death_roller.ask_again");
+                Say(visit, bot, "ask_again");
                 WaitAgain(visit);
             }
             return;
@@ -954,15 +1024,34 @@ void Talk(Visit& visit, Player* bot, Player* player)
             if (input.text.empty())
                 return;
             if (Read(input.text) == Answer::NO)
-                Decline(visit, bot, player, "death_roller.refused_game", "leaves, no stake");
+                Decline(visit, bot, player, "refused_game", "leaves, no stake");
             else if (TakeStake(visit, bot, player, input.text))
             {
                 visit.range = FIRST_ROLL;
-                Say(visit, bot, "death_roller.start");
+                Say(visit, bot, "start");
                 SetPhase(visit, Phase::THEIR_ROLL);
             }
             else
                 WaitAgain(visit);
+            return;
+
+        case Phase::GUESS:
+            if (input.text.empty())
+                return;
+            if (IsAnswer(input.text, visit.riddle[2]))
+            {
+                Say(visit, bot, "right");
+                Pay(visit, bot, player, visit.gold);
+                Log(visit, "was beaten and pays the prize");
+                StartLeaving(visit, bot, player);
+            }
+            else if (++visit.guesses >= GUESSES)
+                Decline(visit, bot, player, "lost", "leaves, the riddle was not solved");
+            else
+            {
+                Say(visit, bot, visit.guesses + 1 == GUESSES ? "hint" : "wrong");
+                WaitAgain(visit);
+            }
             return;
 
         case Phase::THEIR_ROLL:
@@ -970,13 +1059,13 @@ void Talk(Visit& visit, Player* bot, Player* player)
                 return;
             if (input.rollMax != visit.range)
             {
-                Say(visit, bot, "death_roller.wrong_roll");
+                Say(visit, bot, "wrong_roll");
                 WaitAgain(visit);
                 return;
             }
             if (input.rollResult == 1)
             {
-                PlayerLost(visit, bot, player, "death_roller.wins");
+                PlayerLost(visit, bot, player, "wins");
                 return;
             }
             visit.range = input.rollResult;
@@ -994,7 +1083,7 @@ void Talk(Visit& visit, Player* bot, Player* player)
                 return;
             }
             visit.range = result;
-            Say(visit, bot, "death_roller.your_turn");
+            Say(visit, bot, "your_turn");
             SetPhase(visit, Phase::THEIR_ROLL);
             return;
         }
@@ -1179,11 +1268,19 @@ void LoadLines()
 {
     std::string const path = std::string(sConfigMgr->GetConfigPath()) + LINES_FILE;
     std::string error;
+    LineBook lines;
     std::ifstream in(path, std::ios::binary);
     if (!in)
         error = "cannot be opened";
-    if (in && g_Lines.Parse(in, LINE_KEYS, error))
+    if (in && lines.Parse(in, LINE_KEYS, error))
+        for (LineBook::Texts const& riddle : lines.Versions("riddler.riddles"))
+            if (riddle.size() != 3)
+                error = "a riddle needs three lines, the riddle, a hint, and the answers: " + riddle.front();
+    if (error.empty())
+    {
+        g_Lines = std::move(lines);
         LOG_INFO("server.loading", "TofuSeek: {} texts read from {}.", g_Lines.Count(), path);
+    }
     else
         LOG_ERROR("server.loading", "TofuSeek: {}: {}. {}", path, error,
                   g_Lines.Empty() ? "No bot visits anyone until it is right." : "The lines stay as they were.");
@@ -1207,8 +1304,9 @@ void Load()
     settings.hoursPerVisit = std::clamp(sConfigMgr->GetOption<float>("Playerbots.TofuSeek.HoursPerVisit", 21.0f), 0.1f, 10000.0f);
     settings.maxStake =
         std::clamp<uint32>(sConfigMgr->GetOption<uint32>("Playerbots.TofuSeek.MaxStakeGold", 100), 1, 10000) * GOLD;
-    settings.weights[0] = std::min<uint32>(1000, sConfigMgr->GetOption<uint32>("Playerbots.TofuSeek.BufferWeight", 1));
-    settings.weights[1] = std::min<uint32>(1000, sConfigMgr->GetOption<uint32>("Playerbots.TofuSeek.RollerWeight", 1));
+    for (std::size_t i = 0; i < EVENTS.size(); ++i)
+        settings.weights[i] = std::min<uint32>(
+            1000, sConfigMgr->GetOption<uint32>(std::string("Playerbots.TofuSeek.") + EVENTS[i].weightKey, 1));
     if (settings.enabled)
         LOG_INFO("server.loading", "TofuSeek: enabled, one visit per {} hours played by a character.", settings.hoursPerVisit);
     else
@@ -1357,12 +1455,15 @@ std::string Force(Player* player, std::string const& event)
         return "Nobody knows what to say: Server.log names the mistake in " + std::string(LINES_FILE) + ".";
 
     std::optional<Kind> kind;
-    if (event == "buffer")
-        kind = Kind::BUFFER;
-    else if (event == "roller")
-        kind = Kind::ROLLER;
-    else if (!event.empty())
-        return "The events are buffer and roller.";
+    std::string names;
+    for (std::size_t i = 0; i < EVENTS.size(); ++i)
+    {
+        if (event == EVENTS[i].command)
+            kind = Kind(i);
+        names += (names.empty() ? "" : ", ") + std::string(EVENTS[i].command);
+    }
+    if (!event.empty() && !kind)
+        return "The events are " + names + ".";
 
     for (Visit const& visit : g_Visits)
         if (visit.player == player->GetGUID())

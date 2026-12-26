@@ -5,7 +5,7 @@
  */
 
 // Tofu Worldview: visits. Very rarely a normal random bot of the fixed population rides up to a character a human plays,
-// for one event: a class buff with a story, or a death roll for gold. The character rolls for a visit, not the bot: once
+// for one event (EVENTS in TofuSeek.cpp), such as a class buff with a story. The character rolls for a visit, not the bot: once
 // a minute while it is online and not AFK, with a chance of 1 in (HoursPerVisit x 60), so the number of bots or players
 // does not matter. A visit that is due waits until the character is outdoors in the open world. The visitor must belong
 // in the zone. While a visit lasts the bot's own AI is off and this file moves it; it all runs on the world thread, after
@@ -40,7 +40,7 @@ void Update(uint32 diff);
 void OnPacketReceived(WorldSession* session, WorldPacket const& packet);
 void OnPacketSent(WorldSession* session, WorldPacket const& packet);
 
-// World thread. A visit now, for a test: `event` is "buffer", "roller", or empty for either. Returns what happens.
+// World thread. A visit now, for a test: `event` is an event's command (EVENTS in TofuSeek.cpp), or empty for any. Returns what happens.
 std::string Force(Player* player, std::string const& event);
 }  // namespace TofuSeek
 

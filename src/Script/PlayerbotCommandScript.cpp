@@ -59,7 +59,7 @@ public:
         return PlayerbotMgr::HandlePlayerbotMgrCommand(handler, args);
     }
 
-    // Tofu: a bot's visit to yourself now: .playerbots seek [buffer|roller]
+    // Tofu: a bot's visit to yourself now: .playerbots seek [event]
     static bool HandleTofuSeekCommand(ChatHandler* handler, Optional<std::string> event)
     {
         handler->SendSysMessage(TofuSeek::Force(handler->GetPlayer(), event.value_or("")));

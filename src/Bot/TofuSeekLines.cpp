@@ -235,4 +235,35 @@ unsigned int ReadMoney(std::string const& text)
         return 0;
     return static_cast<unsigned int>(total);
 }
+
+std::string Words(std::string const& text)
+{
+    std::string words;
+    for (char c : text)
+    {
+        if (std::isalnum(static_cast<unsigned char>(c)))
+            words += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        else if (!words.empty() && words.back() != ' ')
+            words += ' ';
+    }
+    if (!words.empty() && words.back() == ' ')
+        words.pop_back();
+    return words;
+}
+
+bool IsAnswer(std::string const& text, std::string const& answers)
+{
+    std::string const said = " " + Words(text) + " ";
+    for (std::size_t start = 0; start <= answers.size();)
+    {
+        std::size_t const end = std::min(answers.find('|', start), answers.size());
+        std::string const answer = Words(answers.substr(start, end - start));
+        if (!answer.empty() && said.find(" " + answer + " ") != std::string::npos)
+            return true;
+        start = end + 1;
+    }
+    return false;
+}
+
+std::string FirstAnswer(std::string const& answers) { return answers.substr(0, answers.find('|')); }
 }  // namespace TofuSeek

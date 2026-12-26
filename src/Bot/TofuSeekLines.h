@@ -46,6 +46,13 @@ std::string FillIn(std::string text, std::vector<std::pair<std::string, std::str
 
 // An amount as a player says it: "5g", "5 gold 50s", or "5" for gold. In copper; 0 when it is not clear.
 unsigned int ReadMoney(std::string const& text);
+
+// The words of a text, lower case, without anything else: "It's a MAP!" is "it s a map".
+std::string Words(std::string const& text);
+
+// The answers a riddle accepts are written "a map|map|chart". True when the text holds one of them as whole words.
+bool IsAnswer(std::string const& text, std::string const& answers);
+std::string FirstAnswer(std::string const& answers);
 }  // namespace TofuSeek
 
 #endif
