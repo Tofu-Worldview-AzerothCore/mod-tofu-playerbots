@@ -92,6 +92,9 @@ constexpr std::array<uint32, 3> SWAP_MS = {3000, 2000, 1500};
 constexpr uint32 SHELLS_CHEAT_PCT = 25;  // games in which the pea is gone
 constexpr std::array<char const*, 3> CUPS = {"left", "middle", "right"};
 
+constexpr uint32 DRUNK_COLLECTS_PCT = 30;  // asks for the old debt instead of repaying it
+constexpr uint32 DRUNK_FINDS_PURSE_PCT = 33;  // and then pays the character back double
+
 constexpr uint32 FIRST_ROLL = 100;
 constexpr uint32 MIN_PURSE = 10 * SILVER;  // nobody comes to a character with less for a stake
 
@@ -110,6 +113,7 @@ enum class Kind : uint8
     ROLLER,
     RIDDLER,
     SHELLS,
+    DRUNK,
 };
 
 enum class Side : uint8
@@ -133,6 +137,7 @@ constexpr std::array EVENTS = {
     Event{"death roller", "roller", "death_roller", "RollerWeight", Side::OTHER},
     Event{"riddler", "riddler", "riddler", "RiddlerWeight", Side::ANY},
     Event{"shell game player", "shells", "shell_game", "ShellWeight", Side::ANY},
+    Event{"drunk", "drunk", "drunk", "DrunkWeight", Side::OWN},
 };
 
 enum class Phase : uint8
@@ -149,6 +154,7 @@ enum class Phase : uint8
     GUESS,    // riddler: waits for the answer
     SWAPS,    // shell game: calls out how it moves the cups
     CUP,      // shell game: waits for the character to pick one
+    CHOICE,   // its lines asked for a yes or no
     LEAVING,
 };
 
@@ -218,6 +224,7 @@ struct Visit
     uint32 pace = 0;
     uint32 asideAt = 0;  // with so many swaps to come it says something else: small talk, or what gives a cheat away
     bool cheats = false;
+    bool collects = false;  // the drunk wants gold
     std::string cup;  // for the lines
     std::string otherCup;
 };
@@ -288,6 +295,17 @@ std::vector<std::string> const LINE_KEYS = {
     "shell_game.pays",
     "shell_game.caught",
     "shell_game.accused",
+    "drunk.repay",
+    "drunk.collect",
+    "drunk.ask_again",
+    "drunk.warn_answer",
+    "drunk.leave_answer",
+    "drunk.pays",
+    "drunk.honest",
+    "drunk.too_poor",
+    "drunk.thanks",
+    "drunk.pays_back",
+    "drunk.refused",
     "death_roller.greetings",
     "death_roller.rules",
     "death_roller.ask_again",
@@ -695,6 +713,20 @@ bool CanAfford(Player* player, Kind kind)
     return (kind != Kind::ROLLER && kind != Kind::SHELLS) || player->GetMoney() >= MIN_PURSE;
 }
 
+// The entry with what it says first.
+char const* OpeningOf(Visit const& visit)
+{
+    switch (visit.kind)
+    {
+        case Kind::BUFFER:
+            return "stories";
+        case Kind::DRUNK:
+            return visit.collects ? "collect" : "repay";
+        default:
+            return "greetings";
+    }
+}
+
 // Tries to start a visit. Returns why not, or nothing.
 std::string Start(Player* player, std::optional<Kind> forced)
 {
@@ -758,7 +790,8 @@ std::string Start(Player* player, std::optional<Kind> forced)
     visit.buff = choice.buff;
     visit.spell = choice.spell;
     visit.gold = SMALL_GOLD * player->GetLevel();
-    visit.lines = Pick(Key(visit, visit.kind == Kind::BUFFER ? "stories" : "greetings"));
+    visit.collects = visit.kind == Kind::DRUNK && urand(0, 99) < DRUNK_COLLECTS_PCT && player->HasEnoughMoney(visit.gold);
+    visit.lines = Pick(Key(visit, OpeningOf(visit)));
 
     {
         std::unique_lock lock(g_SeekerMutex);
@@ -867,6 +900,17 @@ void CastBuff(Visit const& visit, Player* bot, Player* player)
     }
 }
 
+// The character's gold, saved at once: it must not come back with a crash.
+void TakeGold(Visit const& visit, Player* bot, Player* player, uint32 gold)
+{
+    player->ModifyMoney(-int32(gold));
+    bot->ModifyMoney(int32(gold), false);
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    player->SaveInventoryAndGoldToDB(trans);
+    CharacterDatabase.CommitTransaction(trans);
+    ChatHandler(player->GetSession()).PSendSysMessage("You hand {} {}.", visit.botName, Money(gold));
+}
+
 // The character named its stake. True when the gold changed hands. No trade window: the 3.3.5a client closes one with the
 // other faction at once, whatever the server allows.
 bool TakeStake(Visit& visit, Player* bot, Player* player, std::string const& text)
@@ -879,14 +923,9 @@ bool TakeStake(Visit& visit, Player* bot, Player* player, std::string const& tex
         return false;
     }
 
-    player->ModifyMoney(-int32(gold));
-    bot->ModifyMoney(int32(gold), false);
-    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-    player->SaveInventoryAndGoldToDB(trans);
-    CharacterDatabase.CommitTransaction(trans);
+    TakeGold(visit, bot, player, gold);
     visit.stake = gold;
     SaveStake(visit.player.GetCounter(), gold);
-    ChatHandler(player->GetSession()).PSendSysMessage("You hand {} {}.", visit.botName, Money(gold));
     return true;
 }
 
@@ -967,6 +1006,7 @@ bool LosesPatience(Visit& visit, Player* bot, Player* player)
             wait = "greeting";
             break;
         case Phase::ASKED:
+        case Phase::CHOICE:
             wait = "answer";
             break;
         case Phase::STAKE:
@@ -1091,6 +1131,32 @@ void PickCup(Visit& visit, Player* bot, Player* player, std::string const& text)
     PlayerLost(visit, bot, player, "wins");
 }
 
+// The drunk's old friend answered.
+void AnswerDrunk(Visit& visit, Player* bot, Player* player, bool yes)
+{
+    if (!visit.collects)
+    {
+        // Honesty is worth half.
+        Pay(visit, bot, player, yes ? visit.gold : visit.gold / 2);
+        Decline(visit, bot, player, yes ? "pays" : "honest", yes ? "repays the debt" : "pays for honesty");
+    }
+    else if (!yes)
+    {
+        bot->HandleEmoteCommand(EMOTE_ONESHOT_CRY);
+        Decline(visit, bot, player, "refused", "leaves without its gold");
+    }
+    else if (!player->HasEnoughMoney(visit.gold))
+        Decline(visit, bot, player, "too_poor", "leaves, the character cannot pay");
+    else
+    {
+        TakeGold(visit, bot, player, visit.gold);
+        bool const paysBack = urand(0, 99) < DRUNK_FINDS_PURSE_PCT;
+        if (paysBack)
+            Pay(visit, bot, player, visit.gold * 2);
+        Decline(visit, bot, player, paysBack ? "pays_back" : "thanks", paysBack ? "pays the debt back double" : "keeps the gold");
+    }
+}
+
 // One tick with both of them there and the character out of combat.
 void Talk(Visit& visit, Player* bot, Player* player)
 {
@@ -1106,7 +1172,7 @@ void Talk(Visit& visit, Player* bot, Player* player)
                 visit.greeted = true;
                 bot->Say(Fill(visit, visit.lines[visit.line++]), LANG_UNIVERSAL);
                 if (visit.kind != Kind::BUFFER && visit.line == visit.lines.size())
-                    SetPhase(visit, Phase::GREETED);
+                    SetPhase(visit, visit.kind == Kind::DRUNK ? Phase::CHOICE : Phase::GREETED);
             }
             else if (visit.line == visit.lines.size())
             {
@@ -1204,6 +1270,24 @@ void Talk(Visit& visit, Player* bot, Player* player)
                 WaitAgain(visit);
             }
             return;
+
+        case Phase::CHOICE:
+        {
+            if (input.text.empty())
+                return;
+            Answer answer = Read(input.text);
+            // "You have the wrong person", "I am not Bertram".
+            if (visit.kind == Kind::DRUNK && IsAnswer(input.text, "not|wrong|mistake|mistaken|who"))
+                answer = Answer::NO;
+            if (answer == Answer::UNCLEAR)
+            {
+                Say(visit, bot, "ask_again");
+                WaitAgain(visit);
+            }
+            else
+                AnswerDrunk(visit, bot, player, answer == Answer::YES);
+            return;
+        }
 
         case Phase::SWAPS:
         case Phase::CUP:
