@@ -274,6 +274,7 @@ struct Visit
 struct Input
 {
     std::string text;
+    uint32 rollMin = 0;
     uint32 rollMax = 0;
     uint32 rollResult = 0;
 };
@@ -386,6 +387,7 @@ std::vector<std::string> const LINE_KEYS = {
     "death_roller.start",
     "death_roller.your_turn",
     "death_roller.wrong_roll",
+    "death_roller.loaded_roll",
     "death_roller.refused_greeting",
     "death_roller.refused_game",
     "death_roller.warn_greeting",
@@ -1506,6 +1508,13 @@ void Talk(Visit& visit, Player* bot, Player* player)
         case Phase::THEIR_ROLL:
             if (!input.rollMax)
                 return;
+            // "/roll 50-100" cannot lose.
+            if (input.rollMin != 1)
+            {
+                Say(visit, bot, "loaded_roll");
+                WaitAgain(visit);
+                return;
+            }
             if (input.rollMax != visit.range)
             {
                 Say(visit, bot, "wrong_roll");
@@ -1881,7 +1890,7 @@ void OnPacketSent(WorldSession* session, WorldPacket const& packet)
     uint32 result = 0;
     ObjectGuid roller;
     copy >> minimum >> maximum >> result >> roller;
-    if (roller != player->GetGUID() || minimum != 1)
+    if (roller != player->GetGUID())
         return;
     {
         std::shared_lock lock(g_SeekerMutex);
@@ -1894,6 +1903,7 @@ void OnPacketSent(WorldSession* session, WorldPacket const& packet)
     Input& input = g_Input[Low(player)];
     if (input.rollMax)
         return;
+    input.rollMin = minimum;
     input.rollMax = maximum;
     input.rollResult = result;
 }
