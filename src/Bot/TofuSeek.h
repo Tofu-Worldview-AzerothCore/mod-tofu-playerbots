@@ -9,7 +9,7 @@
 // a minute while it is online and not AFK, with a chance of 1 in (HoursPerVisit x 60), so the number of bots or players
 // does not matter. A visit that is due waits until the character is outdoors in the open world. The visitor must belong
 // in the zone. While a visit lasts the bot's own AI is off and this file moves it; it all runs on the world thread, after
-// the maps were updated. Conf: Playerbots.TofuSeek.*, read once at startup.
+// the maps were updated. Conf: Playerbots.TofuSeek.*, read once at startup. What the bots say: TofuSeekLines.h.
 
 #ifndef _PLAYERBOT_TOFUSEEK_H
 #define _PLAYERBOT_TOFUSEEK_H
@@ -27,8 +27,10 @@ namespace TofuSeek
 // After TofuPopulation::Load.
 void Load();
 
-// Any thread. The bot is on a visit: its AI, its mode, its session, and the random-bot manager leave it alone. Other
-// modules let its trades through.
+// World thread, at .reload config: reads the lines again.
+void Reload();
+
+// Any thread. The bot is on a visit: its AI, its mode, its session, and the random-bot manager leave it alone.
 bool IsSeeking(Player* bot);
 
 // World thread, every world update.

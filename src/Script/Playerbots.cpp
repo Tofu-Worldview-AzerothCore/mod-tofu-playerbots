@@ -549,10 +549,18 @@ class PlayerbotsWorldScript : public WorldScript
 {
 public:
     PlayerbotsWorldScript() : WorldScript("PlayerbotsWorldScript", {
+        WORLDHOOK_ON_AFTER_CONFIG_LOAD,
         WORLDHOOK_ON_BEFORE_WORLD_INITIALIZED,
         WORLDHOOK_ON_UPDATE,
         WORLDHOOK_ON_SHUTDOWN
     }) {}
+
+    // Tofu: the first load comes before Initialize below, which reads the lines itself.
+    void OnAfterConfigLoad(bool reload) override
+    {
+        if (reload)
+            TofuSeek::Reload();
+    }
 
     void OnBeforeWorldInitialized() override
     {

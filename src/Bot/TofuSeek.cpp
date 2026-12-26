@@ -25,7 +25,6 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
-#include "RBAC.h"
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
 #include "SpellAuraDefines.h"
@@ -33,8 +32,8 @@
 #include "SpellMgr.h"
 #include "StringFormat.h"
 #include "TofuPopulation.h"
+#include "TofuSeekLines.h"
 #include "TofuTemperament.h"
-#include "TradeData.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
@@ -44,6 +43,7 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -62,14 +62,14 @@ constexpr uint32 ROLL_MS = 60 * IN_MILLISECONDS;       // how often a character 
 constexpr uint32 RETRY_MS = 10 * IN_MILLISECONDS;      // how often a visit that is due looks for a visitor
 constexpr uint32 ARRIVE_MS = 30 * IN_MILLISECONDS;     // for the teleport
 constexpr uint32 APPROACH_MS = 240 * IN_MILLISECONDS;  // for the ride
-constexpr uint32 ANSWER_MS = 120 * IN_MILLISECONDS;    // without an answer the bot leaves
-constexpr uint32 AWAY_MS = 30 * IN_MILLISECONDS;       // the character may be gone this long, while no stake is down
-constexpr uint32 LINE_MS = 5 * IN_MILLISECONDS;
+constexpr uint32 ANSWER_MS = 120 * IN_MILLISECONDS;    // without an answer it leaves
+constexpr uint32 AWAY_MS = 30 * IN_MILLISECONDS;       // the character may be gone this long
+constexpr uint32 AWAY_STAKE_MS = 120 * IN_MILLISECONDS;  // the same while a stake is down
+constexpr uint32 LINE_MS = 5 * IN_MILLISECONDS;        // between two lines
 constexpr uint32 ROLL_BACK_MS = 2500;
 constexpr uint32 LEAVE_MS = 12 * IN_MILLISECONDS;
 constexpr uint32 RUN_MS = 90 * IN_MILLISECONDS;
 constexpr uint32 RUN_STEP_MS = 3 * IN_MILLISECONDS;
-constexpr uint32 TRADE_RETRY_MS = 4 * IN_MILLISECONDS;
 
 constexpr float SPOT_MIN = 95.0f;  // where the bot appears, in yards from the character
 constexpr float SPOT_MAX = 125.0f;
@@ -83,7 +83,6 @@ constexpr uint32 MOUNT_LEVEL = 20;
 constexpr uint32 NO_BRACKET_WINDOW = 5;  // levels, in a zone without a bracket
 
 constexpr uint32 FIRST_ROLL = 100;
-constexpr uint32 MIN_STAKE = 1;  // copper
 constexpr uint32 MIN_PURSE = 10 * SILVER;  // no death roller comes to a character with less
 
 // How a death roller pays when it lost, in percent; the rest runs.
@@ -108,8 +107,8 @@ enum class Phase : uint8
     APPROACHING,  // rides up
     TALKING,      // says its lines
     GREETED,      // roller: waits for any answer
-    ASKED,        // roller: waits for yes or no
-    TRADING,      // roller: waits for the stake
+    ASKED,        // roller: explains the rules and waits for yes or no
+    STAKE,        // roller: waits for the character to name its stake
     THEIR_ROLL,
     OWN_ROLL,
     RUNNING,  // roller: off with the gold
@@ -162,19 +161,16 @@ struct Visit
     std::string botName;
     uint32 playerAccount = 0;
     uint32 inPhase = 0;    // ms; does not run while the character fights
-    uint32 sinceStep = 0;  // ms since the last line, trade attempt, or running step
+    uint32 sinceStep = 0;  // ms since the last line or running step
     uint32 away = 0;       // ms the character has been out of reach
     bool following = false;
     bool greeted = false;  // it said something: the visit counts
-    bool grantedTrade = false;
-    bool tradeOpened = false;
-    std::vector<std::string> lines;
+    LineBook::Texts lines;
     std::size_t line = 0;
     Buff buff{};
     SpellInfo const* spell = nullptr;
     uint32 stake = 0;  // copper, 0 until it is down
     uint32 range = FIRST_ROLL;
-    bool askedTwice = false;
 };
 
 struct Input
@@ -199,57 +195,56 @@ std::unordered_set<uint32> g_Visited;
 std::mutex g_InputMutex;
 std::unordered_map<uint32, Input> g_Input;  // what visited characters did since the last tick
 
-using Lines = std::vector<std::string>;
+constexpr char const* LINES_FILE = "modules/tofu_bot_lines/visits.yml";  // in the configs folder
 
-std::vector<Lines> const STORIES = {
-    {"Hold a moment, friend! You have the look of someone I met on this road a year ago.",
-     "He shared his last loaf with me and would not take a copper for it. I never learned his name.",
-     "So I pay it forward to strangers. Stand still, this will not hurt."},
-    {"Ah, company! I have talked to nothing but trees since dawn.",
-     "One of them talked back, mind you. We do not see eye to eye on squirrels.",
-     "You were kind enough to listen, so here is something for the road."},
-    {"My grandmother told me never to pass a traveler without a blessing.",
-     "She also told me never to eat anything that glows, and I wish I had listened to that one first.",
-     "Here, with her regards."},
-    {"You there! Did a boar run past, wearing a hat? No? It was a very good hat.",
-     "Three days I have followed that beast. Three days!",
-     "Well, if I cannot have my hat, one of us should at least have some luck."},
-    {"I heard fighting and came to see who was winning. I am glad it was you.",
-     "I had a partner once who fought like that. He keeps an inn now, and says he misses the cold.",
-     "Take this from me, and mind your back out there."},
-    {"Easy, I mean no harm. I only wanted to see a friendly face before dark.",
-     "They say the roads were safer when we were young. They said that when my father was young, too.",
-     "Let me send you off properly."},
-    {"By the stars, I bet a gnome five silver I would meet someone sane out here today.",
-     "Please do not say anything strange until he has paid me.",
-     "Here, your share of the winnings."},
-    {"I am on a pilgrimage of sorts. One good deed in every land, before my knees give out.",
-     "I did two in the last one by accident, so I thought I could skip this place. My conscience disagreed.",
-     "Hold still. That makes it even."}};
+// Every entry the visits ask for, see TofuSeekLines.h. A new one also goes into bot-lines/visits.yml in the internal repo.
+std::vector<std::string> const LINE_KEYS = {
+    "buffer.stories",
+    "buffer.goodbyes",
+    "death_roller.greetings",
+    "death_roller.rules",
+    "death_roller.ask_again",
+    "death_roller.ask_stake",
+    "death_roller.stake_unclear",
+    "death_roller.stake_too_high",
+    "death_roller.stake_too_poor",
+    "death_roller.start",
+    "death_roller.your_turn",
+    "death_roller.wrong_roll",
+    "death_roller.refused_greeting",
+    "death_roller.refused_game",
+    "death_roller.warn_greeting",
+    "death_roller.leave_greeting",
+    "death_roller.warn_answer",
+    "death_roller.leave_answer",
+    "death_roller.warn_stake",
+    "death_roller.leave_stake",
+    "death_roller.warn_roll",
+    "death_roller.forfeit",
+    "death_roller.wins",
+    "death_roller.pays",
+    "death_roller.pays_part",
+    "death_roller.pays_item",
+    "death_roller.runs",
+    "death_roller.letters.called_away.subject",
+    "death_roller.letters.called_away.body",
+    "death_roller.letters.restart.subject",
+    "death_roller.letters.restart.body",
+    "death_roller.letters.caught.subject",
+    "death_roller.letters.caught.body",
+    "death_roller.letters.purse_full.subject",
+    "death_roller.letters.purse_full.body",
+    "death_roller.letters.bags_full.subject",
+    "death_roller.letters.bags_full.body"};
 
-std::vector<std::string> const BUFF_BYES = {"Safe travels, friend!", "May the road be kind to you!",
-                                            "Off you go, then. Make it count!", "Fortune favor you. Farewell!"};
+LineBook g_Lines;  // world thread only; empty until a good file was read, and no visit starts before that
 
-std::vector<std::string> const ROLLER_GREETINGS = {
-    "Put the blade away, stranger, I am no soldier. Do you have a moment?",
-    "Your people and mine may be at war, but dice have no banner. Are you a gambler?",
-    "Ho there! You look like someone who has never lost a bet. Shall we talk?",
-    "Peace, peace! I only carry dice. Would you hear me out?"};
-std::vector<std::string> const ROLLER_WINS = {
-    "One! Ha! Your gold was heavy, but I will manage.", "A one! My mother cried when I took up dice. If she saw me now!",
-    "And there it is, the loneliest number. Thank you for your contribution!"};
-std::vector<std::string> const ROLLER_PAYS = {"One. Of course it is a one. Here, a wager is a wager.",
-                                              "Beaten fair and square. Take it before I change my mind."};
-std::vector<std::string> const ROLLER_PAYS_PART = {
-    "One! Here you are. It is a little short: there is a tax on dice where I come from.",
-    "You win. Most of it is there. The rest was my dinner, and I already ate it."};
-std::vector<std::string> const ROLLER_PAYS_ITEM = {
-    "You win! I am out of coin, but this has been in my family for ages. It is worth at least as much, I swear it.",
-    "Well played! Take this instead of the gold. A collector in Dalaran offered me double."};
-std::vector<std::string> const ROLLER_RUNS = {"One? No. No, no, no. Catch me if you can!",
-                                              "Look, behind you! A dragon!"};
-
-std::string const& Pick(std::vector<std::string> const& lines) { return lines[urand(0, lines.size() - 1)]; }
+// One version of an entry.
+LineBook::Texts const& Pick(std::string const& key)
+{
+    std::vector<LineBook::Texts> const& versions = g_Lines.Versions(key);
+    return versions[urand(0, versions.size() - 1)];
+}
 
 uint32 Low(Player const* player) { return player->GetGUID().GetCounter(); }
 
@@ -414,9 +409,19 @@ void Dismount(Player* bot)
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 }
 
-void Whisper(Player* bot, Player* player, std::string const& text) { bot->Whisper(text, LANG_UNIVERSAL, player); }
+std::string Fill(Visit const& visit, std::string const& text)
+{
+    return FillIn(text, {{"max", Money(g_Settings.maxStake)},
+                         {"stake", Money(visit.stake)},
+                         {"roll", std::to_string(visit.range)},
+                         {"bot", visit.botName}});
+}
 
-void Say(Player* bot, std::string const& text) { bot->Say(text, LANG_UNIVERSAL); }
+void Say(Visit const& visit, Player* bot, std::string const& key)
+{
+    for (std::string const& text : Pick(key))
+        bot->Say(Fill(visit, text), LANG_UNIVERSAL);
+}
 
 void SetPvP(Player* bot, bool on)
 {
@@ -425,29 +430,6 @@ void SetPvP(Player* bot, bool on)
     else
         bot->RemovePlayerFlag(PLAYER_FLAGS_IN_PVP);
     bot->UpdatePvP(on, true);
-}
-
-void SetTradePermission(Visit& visit, Player* bot, bool on)
-{
-    // HasPermission also loads the permissions of a session that has none yet.
-    if (on == visit.grantedTrade || (on && bot->GetSession()->HasPermission(rbac::RBAC_PERM_ALLOW_TWO_SIDE_TRADE)))
-        return;
-    rbac::RBACData* permissions = bot->GetSession()->GetRBACData();
-    if (!permissions)
-        return;
-    // Without a realm: in memory only.
-    if (on)
-        permissions->GrantPermission(rbac::RBAC_PERM_ALLOW_TWO_SIDE_TRADE);
-    else
-        permissions->RevokePermission(rbac::RBAC_PERM_ALLOW_TWO_SIDE_TRADE);
-    permissions->RecalculatePermissions();
-    visit.grantedTrade = on;
-}
-
-void CancelTrade(Player* bot)
-{
-    if (bot->GetTradeData())
-        bot->TradeCancel(true);
 }
 
 // Whoever logs out or crashes with a stake down gets it back at the next start (Load).
@@ -483,14 +465,19 @@ void SendMail(ObjectGuid to, uint32 fromBot, std::string const& subject, std::st
     CharacterDatabase.CommitTransaction(trans);
 }
 
+// `letter`: an entry of death_roller.letters.
+void SendLetter(Visit const& visit, std::string const& letter, uint32 money, Item* item = nullptr)
+{
+    std::string const key = "death_roller.letters." + letter;
+    SendMail(visit.player, visit.bot.GetCounter(), Fill(visit, Pick(key + ".subject").front()),
+             Fill(visit, Pick(key + ".body").front()), money, item);
+}
+
 void Refund(Visit& visit)
 {
     if (!visit.stake)
         return;
-    SendMail(visit.player, visit.bot.GetCounter(), "Your stake",
-             "Something called me away before the game was over. Here is your stake back. Another time!\n\n" +
-                 visit.botName,
-             visit.stake);
+    SendLetter(visit, "called_away", visit.stake);
     ClearStake(visit);
 }
 
@@ -501,7 +488,7 @@ void Pay(Visit const& visit, Player* bot, Player* player, uint32 amount)
     if (player->ModifyMoney(int32(amount), false))
         ChatHandler(player->GetSession()).PSendSysMessage("{} hands you {}.", visit.botName, Money(amount));
     else
-        SendMail(visit.player, visit.bot.GetCounter(), "Your winnings", "Your purse was full.\n\n" + visit.botName, amount);
+        SendLetter(visit, "purse_full", amount);
 }
 
 void GiveTreasure(Visit const& visit, Player* player)
@@ -514,8 +501,7 @@ void GiveTreasure(Visit const& visit, Player* player)
             player->SendNewItem(item, 1, true, false);
     }
     else if (Item* item = Item::CreateItem(entry, 1, player))
-        SendMail(visit.player, visit.bot.GetCounter(), "Your prize", "Worth every copper, I promise.\n\n" + visit.botName,
-                 0, item);
+        SendLetter(visit, "bags_full", 0, item);
 }
 
 void SetPhase(Visit& visit, Phase phase)
@@ -523,6 +509,12 @@ void SetPhase(Visit& visit, Phase phase)
     visit.phase = phase;
     visit.inPhase = 0;
     visit.sinceStep = 0;
+}
+
+// It got an answer it has to ask about again: its patience starts over.
+void WaitAgain(Visit& visit)
+{
+    visit.inPhase = 0;
 }
 
 void Follow(Visit& visit, Player* bot, Player* player, bool on)
@@ -555,8 +547,6 @@ void MoveAway(Player* bot, Player* player, float distance)
 
 void StartLeaving(Visit& visit, Player* bot, Player* player)
 {
-    CancelTrade(bot);
-    SetTradePermission(visit, bot, false);
     visit.following = false;
     Mount(bot);
     MoveAway(bot, player, 60.0f);
@@ -579,8 +569,6 @@ void Release(Visit& visit, Player* bot, bool home)
     if (!bot)
         return;
 
-    CancelTrade(bot);
-    SetTradePermission(visit, bot, false);
     bot->SetImmuneToNPC(false);
     if (!bot->IsInWorld() || bot->IsBeingTeleported())
         return;
@@ -651,9 +639,9 @@ std::string Start(Player* player, std::optional<Kind> forced)
     visit.buff = choice.buff;
     visit.spell = choice.spell;
     if (visit.kind == Kind::BUFFER)
-        visit.lines = STORIES[urand(0, STORIES.size() - 1)];
+        visit.lines = Pick("buffer.stories");
     else
-        visit.lines = {Pick(ROLLER_GREETINGS)};
+        visit.lines = Pick("death_roller.greetings");
 
     {
         std::unique_lock lock(g_SeekerMutex);
@@ -762,44 +750,26 @@ void CastBuff(Visit const& visit, Player* bot, Player* player)
     }
 }
 
-void OpenTrade(Player* bot, Player* player)
+// The character named its stake. True when the gold changed hands. No trade window: the 3.3.5a client closes one with the
+// other faction at once, whatever the server allows.
+bool TakeStake(Visit& visit, Player* bot, Player* player, std::string const& text)
 {
-    WorldPacket packet(CMSG_INITIATE_TRADE, 8);
-    packet << player->GetGUID();
-    bot->GetSession()->HandleInitiateTradeOpcode(packet);
-}
-
-// The character accepted: takes the gold when the offer is right. True when the stake is down.
-bool TakeStake(Visit& visit, Player* bot, Player* player)
-{
-    TradeData* theirs = player->GetTradeData();
-    if (!theirs || theirs->GetTrader() != bot || !theirs->IsAccepted())
-        return false;
-
-    std::string problem;
-    for (uint8 slot = 0; slot < TRADE_SLOT_COUNT; ++slot)
-        if (theirs->GetItem(TradeSlots(slot)))
-            problem = "Only gold, friend. Keep your things.";
-    uint32 const gold = theirs->GetMoney();
-    if (gold < MIN_STAKE)
-        problem = "An empty hand is no stake. Put some gold in.";
-    else if (gold > g_Settings.maxStake)
-        problem = Acore::StringFormat("Too rich for me! {} at the most.", Money(g_Settings.maxStake));
-    if (!problem.empty())
+    uint32 const gold = ReadMoney(text);
+    if (!gold || gold > g_Settings.maxStake || !player->HasEnoughMoney(gold))
     {
-        Whisper(bot, player, problem);
-        theirs->SetAccepted(false);
+        Say(visit, bot, !gold ? "death_roller.stake_unclear"
+                              : gold > g_Settings.maxStake ? "death_roller.stake_too_high" : "death_roller.stake_too_poor");
         return false;
     }
 
-    uint32 const before = bot->GetMoney();
-    WorldPacket packet(CMSG_ACCEPT_TRADE, 4);
-    packet << theirs->GetServerStateIndex();
-    bot->GetSession()->HandleAcceptTradeOpcode(packet);
-    if (bot->GetTradeData() || bot->GetMoney() != before + gold)
-        return false;
+    player->ModifyMoney(-int32(gold));
+    bot->ModifyMoney(int32(gold), false);
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    player->SaveInventoryAndGoldToDB(trans);
+    CharacterDatabase.CommitTransaction(trans);
     visit.stake = gold;
     SaveStake(visit.player.GetCounter(), gold);
+    ChatHandler(player->GetSession()).PSendSysMessage("You hand {} {}.", visit.botName, Money(gold));
     return true;
 }
 
@@ -825,27 +795,26 @@ void BotLost(Visit& visit, Player* bot, Player* player)
     if (roll < PAYS_FULL_PCT)
     {
         Log(visit, "lost and pays");
-        Say(bot, Pick(ROLLER_PAYS));
+        Say(visit, bot, "death_roller.pays");
         Pay(visit, bot, player, visit.stake * 2);
     }
     else if ((roll -= PAYS_FULL_PCT) < PAYS_PART_PCT)
     {
         Log(visit, "lost and pays a part");
-        Say(bot, Pick(ROLLER_PAYS_PART));
+        Say(visit, bot, "death_roller.pays_part");
         Pay(visit, bot, player, std::max<uint32>(1, visit.stake * 2 / 100 * PART_PCT + visit.stake * 2 % 100 * PART_PCT / 100));
     }
     else if ((roll -= PAYS_PART_PCT) < PAYS_ITEM_PCT)
     {
         Log(visit, "lost and pays with a treasure");
-        Say(bot, Pick(ROLLER_PAYS_ITEM));
+        Say(visit, bot, "death_roller.pays_item");
         GiveTreasure(visit, player);
     }
     else
     {
         Log(visit, "lost and runs");
-        Say(bot, Pick(ROLLER_RUNS));
+        Say(visit, bot, "death_roller.runs");
         Follow(visit, bot, player, false);
-        SetTradePermission(visit, bot, false);
         SetPvP(bot, true);
         SetPhase(visit, Phase::RUNNING);
         visit.sinceStep = RUN_STEP_MS;
@@ -855,12 +824,52 @@ void BotLost(Visit& visit, Player* bot, Player* player)
     StartLeaving(visit, bot, player);
 }
 
-void PlayerLost(Visit& visit, Player* bot, Player* player, std::string const& line)
+void PlayerLost(Visit& visit, Player* bot, Player* player, std::string const& key)
 {
     Log(visit, "won the stake");
+    Say(visit, bot, key);
     ClearStake(visit);
-    Say(bot, line);
     StartLeaving(visit, bot, player);
+}
+
+// The game does not happen.
+void Decline(Visit& visit, Player* bot, Player* player, std::string const& key, char const* why)
+{
+    Log(visit, why);
+    Say(visit, bot, key);
+    StartLeaving(visit, bot, player);
+}
+
+// It waits for the character. True when its patience is at an end and it left.
+bool LosesPatience(Visit& visit, Player* bot, Player* player)
+{
+    std::string wait;
+    switch (visit.phase)
+    {
+        case Phase::GREETED:
+            wait = "greeting";
+            break;
+        case Phase::ASKED:
+            wait = "answer";
+            break;
+        case Phase::STAKE:
+            wait = "stake";
+            break;
+        case Phase::THEIR_ROLL:
+            wait = "roll";
+            break;
+        default:
+            return false;
+    }
+    if (visit.inPhase >= ANSWER_MS)
+    {
+        if (visit.stake)
+            PlayerLost(visit, bot, player, "death_roller.forfeit");
+        else
+            Decline(visit, bot, player, "death_roller.leave_" + wait, "leaves, no answer");
+        return true;
+    }
+    return false;
 }
 
 // One tick with both of them there and the character out of combat.
@@ -876,8 +885,8 @@ void Talk(Visit& visit, Player* bot, Player* player)
             if (visit.line < visit.lines.size())
             {
                 visit.greeted = true;
-                Say(bot, visit.lines[visit.line++]);
-                if (visit.kind == Kind::ROLLER)
+                bot->Say(Fill(visit, visit.lines[visit.line++]), LANG_UNIVERSAL);
+                if (visit.kind == Kind::ROLLER && visit.line == visit.lines.size())
                     SetPhase(visit, Phase::GREETED);
             }
             else if (visit.line == visit.lines.size())
@@ -888,77 +897,63 @@ void Talk(Visit& visit, Player* bot, Player* player)
             }
             else
             {
-                Say(bot, Pick(BUFF_BYES));
+                Say(visit, bot, "buffer.goodbyes");
                 StartLeaving(visit, bot, player);
             }
             return;
 
         case Phase::GREETED:
             if (Read(input.text) == Answer::NO)
-            {
-                Say(bot, "No harm done. Safe travels!");
-                StartLeaving(visit, bot, player);
-            }
+                Decline(visit, bot, player, "death_roller.refused_greeting", "leaves, not interested");
             else if (!input.text.empty())
             {
-                Whisper(bot, player,
-                        Acore::StringFormat("Do you know the death roll? You put up a stake, I match it, up to {}. You "
-                                            "start with /roll {}, I roll up to whatever you got, and so on. Whoever rolls "
-                                            "a 1 loses, the other takes it all. Are you in? Reply yes or no.",
-                                            Money(g_Settings.maxStake), FIRST_ROLL));
+                visit.lines = Pick("death_roller.rules");
+                visit.line = 0;
                 SetPhase(visit, Phase::ASKED);
+                visit.sinceStep = LINE_MS;
             }
             return;
 
         case Phase::ASKED:
-            switch (Read(input.text))
+        {
+            // Whoever knows the game may answer before it is done explaining.
+            Answer const answer = Read(input.text);
+            if (answer == Answer::YES)
             {
-                case Answer::YES:
-                    Whisper(bot, player, "Good! Put your stake in the trade window and accept.");
-                    SetTradePermission(visit, bot, true);
-                    SetPhase(visit, Phase::TRADING);
-                    visit.sinceStep = TRADE_RETRY_MS;
-                    break;
-                case Answer::NO:
-                    Say(bot, "Wise, or no fun at all. Farewell!");
-                    StartLeaving(visit, bot, player);
-                    break;
-                case Answer::UNCLEAR:
-                    if (!visit.askedTwice)
-                        Whisper(bot, player, "A plain yes or no will do.");
-                    visit.askedTwice = true;
-                    break;
-                default:
-                    break;
+                Say(visit, bot, "death_roller.ask_stake");
+                SetPhase(visit, Phase::STAKE);
+            }
+            else if (answer == Answer::NO)
+                Decline(visit, bot, player, "death_roller.refused_game", "leaves, no game");
+            else if (visit.line < visit.lines.size())
+            {
+                if (visit.sinceStep < LINE_MS)
+                    return;
+                visit.sinceStep = 0;
+                WaitAgain(visit);
+                bot->Say(Fill(visit, visit.lines[visit.line++]), LANG_UNIVERSAL);
+            }
+            else if (answer == Answer::UNCLEAR)
+            {
+                Say(visit, bot, "death_roller.ask_again");
+                WaitAgain(visit);
             }
             return;
+        }
 
-        case Phase::TRADING:
-            if (TakeStake(visit, bot, player))
+        case Phase::STAKE:
+            if (input.text.empty())
+                return;
+            if (Read(input.text) == Answer::NO)
+                Decline(visit, bot, player, "death_roller.refused_game", "leaves, no stake");
+            else if (TakeStake(visit, bot, player, input.text))
             {
-                SetTradePermission(visit, bot, false);
-                Whisper(bot, player,
-                        Acore::StringFormat("{} each, winner takes it all. You start: /roll {}", Money(visit.stake),
-                                            FIRST_ROLL));
                 visit.range = FIRST_ROLL;
+                Say(visit, bot, "death_roller.start");
                 SetPhase(visit, Phase::THEIR_ROLL);
             }
-            else if (Read(input.text) == Answer::NO)
-            {
-                Say(bot, "Cold feet? It happens to the best. Farewell!");
-                StartLeaving(visit, bot, player);
-            }
-            else if (!bot->GetTradeData() && visit.tradeOpened)
-            {
-                Say(bot, "Cold feet? It happens to the best. Farewell!");
-                StartLeaving(visit, bot, player);
-            }
-            else if (!bot->GetTradeData() && visit.sinceStep >= TRADE_RETRY_MS)
-            {
-                visit.sinceStep = 0;
-                OpenTrade(bot, player);
-                visit.tradeOpened = bot->GetTradeData() != nullptr;
-            }
+            else
+                WaitAgain(visit);
             return;
 
         case Phase::THEIR_ROLL:
@@ -966,12 +961,13 @@ void Talk(Visit& visit, Player* bot, Player* player)
                 return;
             if (input.rollMax != visit.range)
             {
-                Whisper(bot, player, Acore::StringFormat("Not that one. Your roll is /roll {}", visit.range));
+                Say(visit, bot, "death_roller.wrong_roll");
+                WaitAgain(visit);
                 return;
             }
             if (input.rollResult == 1)
             {
-                PlayerLost(visit, bot, player, Pick(ROLLER_WINS));
+                PlayerLost(visit, bot, player, "death_roller.wins");
                 return;
             }
             visit.range = input.rollResult;
@@ -989,7 +985,7 @@ void Talk(Visit& visit, Player* bot, Player* player)
                 return;
             }
             visit.range = result;
-            Whisper(bot, player, Acore::StringFormat("Your turn: /roll {}", visit.range));
+            Say(visit, bot, "death_roller.your_turn");
             SetPhase(visit, Phase::THEIR_ROLL);
             return;
         }
@@ -1029,10 +1025,7 @@ bool Tick(Visit& visit)
     {
         if (!bot->IsAlive())
         {
-            SendMail(visit.player, visit.bot.GetCounter(), "I am sorry",
-                     "You were faster, and I had it coming. Here is everything I owe you. No hard feelings?\n\n" +
-                         visit.botName,
-                     visit.stake * 2);
+            SendLetter(visit, "caught", visit.stake * 2);
             Log(visit, "was caught and mails the winnings");
             ClearStake(visit);
             Release(visit, bot, false);
@@ -1088,7 +1081,8 @@ bool Tick(Visit& visit)
     {
         Follow(visit, bot, player, false);
         visit.away += TICK_MS;
-        if (visit.away < (visit.stake ? ANSWER_MS : AWAY_MS))
+        visit.inPhase -= std::min(visit.inPhase, TICK_MS);
+        if (visit.away < (visit.stake ? AWAY_STAKE_MS : AWAY_MS))
             return true;
         if (visit.stake)
         {
@@ -1106,10 +1100,8 @@ bool Tick(Visit& visit)
     // It keeps out of the character's fights, and the clock stands still.
     if (player->IsInCombat())
     {
-        visit.inPhase -= TICK_MS;
+        visit.inPhase -= std::min(visit.inPhase, TICK_MS);
         visit.sinceStep -= std::min(visit.sinceStep, TICK_MS);
-        CancelTrade(bot);
-        visit.tradeOpened = false;
         if (visit.phase == Phase::APPROACHING)
             Follow(visit, bot, player, !bot->IsWithinDistInMap(player, WAIT_DISTANCE));
         else
@@ -1134,19 +1126,8 @@ bool Tick(Visit& visit)
         return true;
     }
 
-    if (visit.inPhase >= ANSWER_MS)
-    {
-        if (visit.stake)
-            PlayerLost(visit, bot, player, "Too slow! A stake left on the table is mine. Those are the rules.");
-        else
-        {
-            Say(bot, "I see you are busy. Another time, then!");
-            StartLeaving(visit, bot, player);
-        }
-        return true;
-    }
-
-    Talk(visit, bot, player);
+    if (!LosesPatience(visit, bot, player))
+        Talk(visit, bot, player);
     return true;
 }
 
@@ -1176,12 +1157,27 @@ void RefundOldStakes()
         if (sCharacterCache->GetCharacterNameByGuid(player, name))
         {
             // From the character itself: the bot it played against is not known any more.
-            SendMail(player, player.GetCounter(), "Your stake",
-                     "The world went dark before your death roll was over. Here is your stake back.", stake);
+            SendMail(player, player.GetCounter(), Pick("death_roller.letters.restart.subject").front(),
+                     Pick("death_roller.letters.restart.body").front(), stake);
             LOG_INFO("server.loading", "TofuSeek: mailed {} its stake of {} from before the restart.", name, Money(stake));
         }
     } while (result->NextRow());
     PlayerbotsDatabase.DirectExecute("DELETE FROM playerbots_tofu_seek_stake");
+}
+
+// A mistake in the file leaves the lines as they are.
+void LoadLines()
+{
+    std::string const path = std::string(sConfigMgr->GetConfigPath()) + LINES_FILE;
+    std::string error;
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        error = "cannot be opened";
+    if (in && g_Lines.Parse(in, LINE_KEYS, error))
+        LOG_INFO("server.loading", "TofuSeek: {} texts read from {}.", g_Lines.Count(), path);
+    else
+        LOG_ERROR("server.loading", "TofuSeek: {}: {}. {}", path, error,
+                  g_Lines.Empty() ? "No bot visits anyone until it is right." : "The lines stay as they were.");
 }
 }  // namespace
 
@@ -1208,7 +1204,10 @@ void Load()
         LOG_INFO("server.loading", "TofuSeek: enabled, one visit per {} hours played by a character.", settings.hoursPerVisit);
     else
         LOG_INFO("server.loading", "TofuSeek: disabled.");
+    LoadLines();
 }
+
+void Reload() { LoadLines(); }
 
 bool IsSeeking(Player* bot)
 {
@@ -1222,12 +1221,12 @@ void Update(uint32 diff)
 {
     // Also while visits are off, or a stake from before would be lost.
     static bool refunded = false;
-    if (!refunded)
+    if (!refunded && !g_Lines.Empty())
     {
         refunded = true;
         RefundOldStakes();
     }
-    if (!g_Settings.enabled)
+    if (!g_Settings.enabled || g_Lines.Empty())
         return;
 
     static uint32 sinceTick = 0;
@@ -1345,6 +1344,8 @@ std::string Force(Player* player, std::string const& event)
 {
     if (!g_Settings.enabled)
         return "Visits are off (Playerbots.TofuSeek.Enable = 0).";
+    if (g_Lines.Empty())
+        return "Nobody knows what to say: Server.log names the mistake in " + std::string(LINES_FILE) + ".";
 
     std::optional<Kind> kind;
     if (event == "buffer")
