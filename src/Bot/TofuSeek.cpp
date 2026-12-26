@@ -27,6 +27,7 @@
 #include "PlayerbotsDatabase.h"
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReputationMgr.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -34,6 +35,7 @@
 #include "TofuPopulation.h"
 #include "TofuSeekLines.h"
 #include "TofuTemperament.h"
+#include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
@@ -95,6 +97,34 @@ constexpr std::array<char const*, 3> CUPS = {"left", "middle", "right"};
 constexpr uint32 DRUNK_COLLECTS_PCT = 30;  // asks for the old debt instead of repaying it
 constexpr uint32 DRUNK_FINDS_PURSE_PCT = 33;  // and then pays the character back double
 
+// What the real tax collector gives for the war effort: reputation with its city, honor when the character is exalted
+// there, and fireworks when it cannot carry more honor.
+constexpr float TAX_REPUTATION = 250.0f;
+constexpr uint32 TAX_HONOR = 500;
+constexpr uint32 TAX_FIREWORKS = 10;
+// Blue Firework, Green Firework, Red Firework, Snake Burst Firework, Dalaran Firework.
+constexpr std::array<uint32, 5> FIREWORKS = {9312, 9313, 9318, 19026, 41427};
+struct City
+{
+    uint8 race;
+    uint32 faction;
+    char const* name;
+};
+constexpr char const* FRAUD_WORDS =
+    "fake|fraud|liar|lie|lying|lies|scam|scammer|impostor|imposter|bluff|crook|thief|swindler|cheat|con man";
+constexpr std::array<City, 10> CITIES = {{
+    {RACE_HUMAN, 72, "Stormwind"},
+    {RACE_DWARF, 47, "Ironforge"},
+    {RACE_GNOME, 47, "Ironforge"},
+    {RACE_NIGHTELF, 69, "Darnassus"},
+    {RACE_DRAENEI, 930, "the Exodar"},
+    {RACE_ORC, 76, "Orgrimmar"},
+    {RACE_TROLL, 76, "Orgrimmar"},
+    {RACE_TAUREN, 81, "Thunder Bluff"},
+    {RACE_UNDEAD_PLAYER, 68, "Undercity"},
+    {RACE_BLOODELF, 911, "Silvermoon"}
+}};
+
 constexpr uint32 FIRST_ROLL = 100;
 constexpr uint32 MIN_PURSE = 10 * SILVER;  // nobody comes to a character with less for a stake
 
@@ -114,6 +144,8 @@ enum class Kind : uint8
     RIDDLER,
     SHELLS,
     DRUNK,
+    TAXMAN,
+    FRAUD,
 };
 
 enum class Side : uint8
@@ -131,6 +163,7 @@ struct Event
     char const* key;
     char const* weightKey;
     Side side;
+    uint32 share = 2;  // of its weight, in halves: the two tax collectors have one weight together
 };
 constexpr std::array EVENTS = {
     Event{"buffer", "buffer", "buffer", "BufferWeight", Side::OWN},
@@ -138,6 +171,8 @@ constexpr std::array EVENTS = {
     Event{"riddler", "riddler", "riddler", "RiddlerWeight", Side::ANY},
     Event{"shell game player", "shells", "shell_game", "ShellWeight", Side::ANY},
     Event{"drunk", "drunk", "drunk", "DrunkWeight", Side::OWN},
+    Event{"tax collector", "taxman", "tax_collector", "TaxWeight", Side::OWN, 1},
+    Event{"fake tax collector", "fraud", "fake_tax_collector", "TaxWeight", Side::OWN, 1},
 };
 
 enum class Phase : uint8
@@ -225,6 +260,7 @@ struct Visit
     uint32 asideAt = 0;  // with so many swaps to come it says something else: small talk, or what gives a cheat away
     bool cheats = false;
     bool collects = false;  // the drunk wants gold
+    City const* city = nullptr;  // the tax collector's
     std::string cup;  // for the lines
     std::string otherCup;
 };
@@ -306,6 +342,24 @@ std::vector<std::string> const LINE_KEYS = {
     "drunk.thanks",
     "drunk.pays_back",
     "drunk.refused",
+    "tax_collector.greetings",
+    "tax_collector.ask_again",
+    "tax_collector.warn_answer",
+    "tax_collector.leave_answer",
+    "tax_collector.refused",
+    "tax_collector.insulted",
+    "tax_collector.too_poor",
+    "tax_collector.thanks_reputation",
+    "tax_collector.thanks_honor",
+    "tax_collector.thanks_fireworks",
+    "fake_tax_collector.greetings",
+    "fake_tax_collector.ask_again",
+    "fake_tax_collector.warn_answer",
+    "fake_tax_collector.leave_answer",
+    "fake_tax_collector.refused",
+    "fake_tax_collector.exposed",
+    "fake_tax_collector.too_poor",
+    "fake_tax_collector.pays_off",
     "death_roller.greetings",
     "death_roller.rules",
     "death_roller.ask_again",
@@ -534,6 +588,7 @@ std::string Fill(Visit const& visit, std::string const& text)
                          {"hint", riddle(1)},
                          {"cup", visit.cup},
                          {"other_cup", visit.otherCup},
+                         {"city", visit.city ? visit.city->name : ""},
                          {"answer", FirstAnswer(riddle(2))},
                          {"bot", visit.botName}});
 }
@@ -614,17 +669,32 @@ void Pay(Visit const& visit, Player* bot, Player* player, uint32 amount)
         SendLetter(visit, "purse_full", amount);
 }
 
-void GiveTreasure(Visit const& visit, Player* player)
+// New items for the character's bags, or in letters when they are full.
+void GiveItems(Visit const& visit, Player* player, uint32 entry, uint32 count, int32 randomProperty = 0, bool bind = false)
 {
-    uint32 const entry = TREASURES[urand(0, TREASURES.size() - 1)];
     ItemPosCountVec dest;
-    if (player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, entry, 1) == EQUIP_ERR_OK)
+    if (player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, entry, count) == EQUIP_ERR_OK)
     {
-        if (Item* item = player->StoreNewItem(dest, entry, true))
-            player->SendNewItem(item, 1, true, false);
+        if (Item* item = player->StoreNewItem(dest, entry, true, randomProperty))
+        {
+            if (bind && !item->IsSoulBound())
+            {
+                item->SetBinding(true);
+                item->SetState(ITEM_CHANGED, player);
+            }
+            player->SendNewItem(item, count, true, false);
+        }
+        return;
     }
-    else if (Item* item = Item::CreateItem(entry, 1, player))
+    while (count)
+    {
+        Item* item = Item::CreateItem(entry, count, player, false, randomProperty);
+        if (!item)
+            return;
+        item->SetBinding(bind);
+        count -= item->GetCount();
         SendLetter(visit, "bags_full", 0, item);
+    }
 }
 
 void SetPhase(Visit& visit, Phase phase)
@@ -710,8 +780,21 @@ void Release(Visit& visit, Player* bot, bool home)
 // Nobody comes for gold the character does not have.
 bool CanAfford(Player* player, Kind kind)
 {
-    return (kind != Kind::ROLLER && kind != Kind::SHELLS) || player->GetMoney() >= MIN_PURSE;
+    switch (kind)
+    {
+        case Kind::ROLLER:
+        case Kind::SHELLS:
+            return player->HasEnoughMoney(MIN_PURSE);
+        case Kind::TAXMAN:
+        case Kind::FRAUD:
+            return player->HasEnoughMoney(SMALL_GOLD * player->GetLevel());
+        default:
+            return true;
+    }
 }
+
+// Its first lines end with a question to answer with yes or no. The others first wait for any answer.
+bool AsksAtOnce(Kind kind) { return kind == Kind::DRUNK || kind == Kind::TAXMAN || kind == Kind::FRAUD; }
 
 // The entry with what it says first.
 char const* OpeningOf(Visit const& visit)
@@ -764,7 +847,7 @@ std::string Start(Player* player, std::optional<Kind> forced)
     for (std::size_t i = 0; i < EVENTS.size(); ++i)
     {
         if (!choices[i].empty() && CanAfford(player, Kind(i)) && (!forced || *forced == Kind(i)))
-            weights[i] = forced ? 1 : g_Settings.weights[i];
+            weights[i] = forced ? 1 : g_Settings.weights[i] * EVENTS[i].share;
         total += weights[i];
     }
     if (!total)
@@ -791,6 +874,9 @@ std::string Start(Player* player, std::optional<Kind> forced)
     visit.spell = choice.spell;
     visit.gold = SMALL_GOLD * player->GetLevel();
     visit.collects = visit.kind == Kind::DRUNK && urand(0, 99) < DRUNK_COLLECTS_PCT && player->HasEnoughMoney(visit.gold);
+    for (City const& city : CITIES)
+        if (city.race == bot->getRace())
+            visit.city = &city;
     visit.lines = Pick(Key(visit, OpeningOf(visit)));
 
     {
@@ -964,7 +1050,7 @@ void BotLost(Visit& visit, Player* bot, Player* player)
     {
         Log(visit, "lost and pays with a treasure");
         Say(visit, bot, "pays_item");
-        GiveTreasure(visit, player);
+        GiveItems(visit, player, TREASURES[urand(0, TREASURES.size() - 1)], 1);
     }
     else
     {
@@ -1157,6 +1243,57 @@ void AnswerDrunk(Visit& visit, Player* bot, Player* player, bool yes)
     }
 }
 
+void RewardTaxpayer(Visit& visit, Player* bot, Player* player)
+{
+    FactionEntry const* faction = visit.city ? sFactionStore.LookupEntry(visit.city->faction) : nullptr;
+    uint32 const honorCap = sWorld->getIntConfig(CONFIG_MAX_HONOR_POINTS);
+    if (faction && player->GetReputationRank(faction->ID) < REP_EXALTED)
+    {
+        player->GetReputationMgr().ModifyReputation(faction, TAX_REPUTATION, true);
+        Decline(visit, bot, player, "thanks_reputation", "takes the tax and gives reputation");
+    }
+    else if (player->GetHonorPoints() < honorCap)
+    {
+        uint32 const honor = std::min(TAX_HONOR, honorCap - player->GetHonorPoints());
+        player->ModifyHonorPoints(int32(honor));
+        ChatHandler(player->GetSession()).PSendSysMessage("You receive {} honor points.", honor);
+        Decline(visit, bot, player, "thanks_honor", "takes the tax and gives honor");
+    }
+    else
+    {
+        GiveItems(visit, player, FIREWORKS[urand(0, FIREWORKS.size() - 1)], TAX_FIREWORKS);
+        Decline(visit, bot, player, "thanks_fireworks", "takes the tax and gives fireworks");
+    }
+}
+
+void AnswerTaxman(Visit& visit, Player* bot, Player* player, bool yes)
+{
+    if (!yes)
+        Decline(visit, bot, player, "refused", "leaves without the tax");
+    else if (!player->HasEnoughMoney(visit.gold))
+        Decline(visit, bot, player, "too_poor", "leaves, the character cannot pay");
+    else
+    {
+        TakeGold(visit, bot, player, visit.gold);
+        if (visit.kind == Kind::TAXMAN)
+            RewardTaxpayer(visit, bot, player);
+        else
+            Decline(visit, bot, player, "pays_off", "got away with the gold");
+    }
+}
+
+// The character says that this is no tax collector.
+void CallFraud(Visit& visit, Player* bot, Player* player)
+{
+    if (visit.kind == Kind::TAXMAN)
+    {
+        Decline(visit, bot, player, "insulted", "leaves insulted");
+        return;
+    }
+    Pay(visit, bot, player, visit.gold);
+    Decline(visit, bot, player, "exposed", "was exposed and pays");
+}
+
 // One tick with both of them there and the character out of combat.
 void Talk(Visit& visit, Player* bot, Player* player)
 {
@@ -1172,7 +1309,7 @@ void Talk(Visit& visit, Player* bot, Player* player)
                 visit.greeted = true;
                 bot->Say(Fill(visit, visit.lines[visit.line++]), LANG_UNIVERSAL);
                 if (visit.kind != Kind::BUFFER && visit.line == visit.lines.size())
-                    SetPhase(visit, visit.kind == Kind::DRUNK ? Phase::CHOICE : Phase::GREETED);
+                    SetPhase(visit, AsksAtOnce(visit.kind) ? Phase::CHOICE : Phase::GREETED);
             }
             else if (visit.line == visit.lines.size())
             {
@@ -1275,6 +1412,11 @@ void Talk(Visit& visit, Player* bot, Player* player)
         {
             if (input.text.empty())
                 return;
+            if (visit.kind != Kind::DRUNK && IsAnswer(input.text, FRAUD_WORDS))
+            {
+                CallFraud(visit, bot, player);
+                return;
+            }
             Answer answer = Read(input.text);
             // "You have the wrong person", "I am not Bertram".
             if (visit.kind == Kind::DRUNK && IsAnswer(input.text, "not|wrong|mistake|mistaken|who"))
@@ -1284,8 +1426,10 @@ void Talk(Visit& visit, Player* bot, Player* player)
                 Say(visit, bot, "ask_again");
                 WaitAgain(visit);
             }
-            else
+            else if (visit.kind == Kind::DRUNK)
                 AnswerDrunk(visit, bot, player, answer == Answer::YES);
+            else
+                AnswerTaxman(visit, bot, player, answer == Answer::YES);
             return;
         }
 
