@@ -86,8 +86,14 @@ constexpr uint32 NO_BRACKET_WINDOW = 5;  // levels, in a zone without a bracket
 constexpr uint32 SMALL_GOLD = 10 * SILVER;  // per level of the character: prizes and small debts
 constexpr uint32 GUESSES = 3;  // for a riddle
 
+// Shell game. The higher the stake, the more swaps and the faster they come: by thirds of the highest stake.
+constexpr std::array<uint32, 3> SWAPS = {3, 4, 5};
+constexpr std::array<uint32, 3> SWAP_MS = {3000, 2000, 1500};
+constexpr uint32 SHELLS_CHEAT_PCT = 25;  // games in which the pea is gone
+constexpr std::array<char const*, 3> CUPS = {"left", "middle", "right"};
+
 constexpr uint32 FIRST_ROLL = 100;
-constexpr uint32 MIN_PURSE = 10 * SILVER;  // no death roller comes to a character with less
+constexpr uint32 MIN_PURSE = 10 * SILVER;  // nobody comes to a character with less for a stake
 
 // How a death roller pays when it lost, in percent; the rest runs.
 constexpr uint32 PAYS_FULL_PCT = 65;
@@ -103,6 +109,7 @@ enum class Kind : uint8
     BUFFER,
     ROLLER,
     RIDDLER,
+    SHELLS,
 };
 
 enum class Side : uint8
@@ -125,6 +132,7 @@ constexpr std::array EVENTS = {
     Event{"buffer", "buffer", "buffer", "BufferWeight", Side::OWN},
     Event{"death roller", "roller", "death_roller", "RollerWeight", Side::OTHER},
     Event{"riddler", "riddler", "riddler", "RiddlerWeight", Side::ANY},
+    Event{"shell game player", "shells", "shell_game", "ShellWeight", Side::ANY},
 };
 
 enum class Phase : uint8
@@ -139,6 +147,8 @@ enum class Phase : uint8
     OWN_ROLL,
     RUNNING,  // roller: off with the gold
     GUESS,    // riddler: waits for the answer
+    SWAPS,    // shell game: calls out how it moves the cups
+    CUP,      // shell game: waits for the character to pick one
     LEAVING,
 };
 
@@ -175,6 +185,7 @@ struct Settings
     bool enabled = false;
     float hoursPerVisit = 21.0f;
     uint32 maxStake = 100 * GOLD;
+    uint32 maxShellStake = 20 * GOLD;
     std::array<uint32, EVENTS.size()> weights{};
 };
 
@@ -202,6 +213,13 @@ struct Visit
     uint32 gold = 0;     // copper, SMALL_GOLD for the character's level
     LineBook::Texts riddle;  // the riddle, a hint, and the accepted answers
     uint32 guesses = 0;
+    uint32 pea = 0;  // the cup it is under, of CUPS
+    uint32 swaps = 0;  // still to come
+    uint32 pace = 0;
+    uint32 asideAt = 0;  // with so many swaps to come it says something else: small talk, or what gives a cheat away
+    bool cheats = false;
+    std::string cup;  // for the lines
+    std::string otherCup;
 };
 
 struct Input
@@ -243,6 +261,33 @@ std::vector<std::string> const LINE_KEYS = {
     "riddler.leave_guess",
     "riddler.right",
     "riddler.lost",
+    "shell_game.greetings",
+    "shell_game.refused_greeting",
+    "shell_game.warn_greeting",
+    "shell_game.leave_greeting",
+    "shell_game.rules",
+    "shell_game.ask_again",
+    "shell_game.refused_game",
+    "shell_game.warn_answer",
+    "shell_game.leave_answer",
+    "shell_game.ask_stake",
+    "shell_game.stake_unclear",
+    "shell_game.stake_too_high",
+    "shell_game.stake_too_poor",
+    "shell_game.warn_stake",
+    "shell_game.leave_stake",
+    "shell_game.show",
+    "shell_game.swap",
+    "shell_game.chatter",
+    "shell_game.tells",
+    "shell_game.pick",
+    "shell_game.pick_again",
+    "shell_game.warn_cup",
+    "shell_game.forfeit",
+    "shell_game.wins",
+    "shell_game.pays",
+    "shell_game.caught",
+    "shell_game.accused",
     "death_roller.greetings",
     "death_roller.rules",
     "death_roller.ask_again",
@@ -456,14 +501,21 @@ void Dismount(Player* bot)
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 }
 
+uint32 MaxStake(Visit const& visit)
+{
+    return visit.kind == Kind::SHELLS ? g_Settings.maxShellStake : g_Settings.maxStake;
+}
+
 std::string Fill(Visit const& visit, std::string const& text)
 {
     auto const riddle = [&visit](std::size_t part) { return part < visit.riddle.size() ? visit.riddle[part] : ""; };
-    return FillIn(text, {{"max", Money(g_Settings.maxStake)},
+    return FillIn(text, {{"max", Money(MaxStake(visit))},
                          {"stake", Money(visit.stake)},
                          {"roll", std::to_string(visit.range)},
                          {"gold", Money(visit.gold)},
                          {"hint", riddle(1)},
+                         {"cup", visit.cup},
+                         {"other_cup", visit.otherCup},
                          {"answer", FirstAnswer(riddle(2))},
                          {"bot", visit.botName}});
 }
@@ -640,7 +692,7 @@ void Release(Visit& visit, Player* bot, bool home)
 // Nobody comes for gold the character does not have.
 bool CanAfford(Player* player, Kind kind)
 {
-    return kind != Kind::ROLLER || player->GetMoney() >= MIN_PURSE;
+    return (kind != Kind::ROLLER && kind != Kind::SHELLS) || player->GetMoney() >= MIN_PURSE;
 }
 
 // Tries to start a visit. Returns why not, or nothing.
@@ -820,10 +872,10 @@ void CastBuff(Visit const& visit, Player* bot, Player* player)
 bool TakeStake(Visit& visit, Player* bot, Player* player, std::string const& text)
 {
     uint32 const gold = ReadMoney(text);
-    if (!gold || gold > g_Settings.maxStake || !player->HasEnoughMoney(gold))
+    if (!gold || gold > MaxStake(visit) || !player->HasEnoughMoney(gold))
     {
         Say(visit, bot, !gold ? "stake_unclear"
-                              : gold > g_Settings.maxStake ? "stake_too_high" : "stake_too_poor");
+                              : gold > MaxStake(visit) ? "stake_too_high" : "stake_too_poor");
         return false;
     }
 
@@ -926,6 +978,9 @@ bool LosesPatience(Visit& visit, Player* bot, Player* player)
         case Phase::GUESS:
             wait = "guess";
             break;
+        case Phase::CUP:
+            wait = "cup";
+            break;
         default:
             return false;
     }
@@ -943,6 +998,97 @@ bool LosesPatience(Visit& visit, Player* bot, Player* player)
         Say(visit, bot, "warn_" + wait);
     }
     return false;
+}
+
+// The character won against the shells, by its eyes or by its tongue.
+void ShellsLost(Visit& visit, Player* bot, Player* player, std::string const& entry)
+{
+    Log(visit, "lost and pays");
+    Say(visit, bot, entry);
+    Pay(visit, bot, player, visit.stake * 2);
+    ClearStake(visit);
+    StartLeaving(visit, bot, player);
+}
+
+void CallCheat(Visit& visit, Player* bot, Player* player)
+{
+    if (visit.cheats)
+        ShellsLost(visit, bot, player, "caught");
+    else
+        PlayerLost(visit, bot, player, "accused");
+}
+
+void StartShells(Visit& visit, Player* bot)
+{
+    uint32 const third = std::max<uint32>(1, g_Settings.maxShellStake / 3);
+    visit.pace = std::min<uint32>(2, (visit.stake - 1) / third);
+    visit.swaps = SWAPS[visit.pace];
+    visit.asideAt = urand(1, visit.swaps - 1);
+    visit.cheats = urand(0, 99) < SHELLS_CHEAT_PCT;
+    visit.pea = urand(0, CUPS.size() - 1);
+    visit.cup = CUPS[visit.pea];
+    Say(visit, bot, "show");
+    SetPhase(visit, Phase::SWAPS);
+}
+
+// The next swap, or a word between two of them, or the end of it.
+void NextSwap(Visit& visit, Player* bot)
+{
+    visit.sinceStep = 0;
+    if (!visit.swaps)
+    {
+        Say(visit, bot, "pick");
+        SetPhase(visit, Phase::CUP);
+        return;
+    }
+    if (visit.swaps == visit.asideAt)
+    {
+        visit.asideAt = 0;
+        Say(visit, bot, visit.cheats ? "tells" : "chatter");
+        return;
+    }
+
+    --visit.swaps;
+    uint32 const one = urand(0, CUPS.size() - 1);
+    uint32 const other = (one + urand(1, CUPS.size() - 1)) % CUPS.size();
+    if (visit.pea == one)
+        visit.pea = other;
+    else if (visit.pea == other)
+        visit.pea = one;
+    visit.cup = CUPS[one];
+    visit.otherCup = CUPS[other];
+    Say(visit, bot, "swap");
+}
+
+void PickCup(Visit& visit, Player* bot, Player* player, std::string const& text)
+{
+    std::optional<uint32> picked;
+    for (uint32 i = 0; i < CUPS.size(); ++i)
+    {
+        if (!IsAnswer(text, i == 1 ? "middle|center|centre|mid" : CUPS[i]))
+            continue;
+        if (picked)
+        {
+            picked.reset();
+            break;
+        }
+        picked = i;
+    }
+    if (!picked)
+    {
+        Say(visit, bot, "pick_again");
+        WaitAgain(visit);
+        return;
+    }
+    if (*picked == visit.pea && !visit.cheats)
+    {
+        visit.cup = CUPS[visit.pea];
+        ShellsLost(visit, bot, player, "pays");
+        return;
+    }
+    // A cheat never shows the cup that was picked.
+    visit.cup = CUPS[visit.cheats ? (*picked + urand(1, CUPS.size() - 1)) % CUPS.size() : visit.pea];
+    PlayerLost(visit, bot, player, "wins");
 }
 
 // One tick with both of them there and the character out of combat.
@@ -1027,6 +1173,11 @@ void Talk(Visit& visit, Player* bot, Player* player)
                 Decline(visit, bot, player, "refused_game", "leaves, no stake");
             else if (TakeStake(visit, bot, player, input.text))
             {
+                if (visit.kind == Kind::SHELLS)
+                {
+                    StartShells(visit, bot);
+                    return;
+                }
                 visit.range = FIRST_ROLL;
                 Say(visit, bot, "start");
                 SetPhase(visit, Phase::THEIR_ROLL);
@@ -1052,6 +1203,16 @@ void Talk(Visit& visit, Player* bot, Player* player)
                 Say(visit, bot, visit.guesses + 1 == GUESSES ? "hint" : "wrong");
                 WaitAgain(visit);
             }
+            return;
+
+        case Phase::SWAPS:
+        case Phase::CUP:
+            if (IsAnswer(input.text, "cheat|cheats|cheater|cheating|cheated"))
+                CallCheat(visit, bot, player);
+            else if (visit.phase == Phase::SWAPS && visit.sinceStep >= SWAP_MS[visit.pace])
+                NextSwap(visit, bot);
+            else if (visit.phase == Phase::CUP && !input.text.empty())
+                PickCup(visit, bot, player, input.text);
             return;
 
         case Phase::THEIR_ROLL:
@@ -1304,6 +1465,8 @@ void Load()
     settings.hoursPerVisit = std::clamp(sConfigMgr->GetOption<float>("Playerbots.TofuSeek.HoursPerVisit", 21.0f), 0.1f, 10000.0f);
     settings.maxStake =
         std::clamp<uint32>(sConfigMgr->GetOption<uint32>("Playerbots.TofuSeek.MaxStakeGold", 100), 1, 10000) * GOLD;
+    settings.maxShellStake =
+        std::clamp<uint32>(sConfigMgr->GetOption<uint32>("Playerbots.TofuSeek.MaxShellStakeGold", 20), 1, 10000) * GOLD;
     for (std::size_t i = 0; i < EVENTS.size(); ++i)
         settings.weights[i] = std::min<uint32>(
             1000, sConfigMgr->GetOption<uint32>(std::string("Playerbots.TofuSeek.") + EVENTS[i].weightKey, 1));
