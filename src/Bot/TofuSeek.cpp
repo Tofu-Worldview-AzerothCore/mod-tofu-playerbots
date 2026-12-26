@@ -62,7 +62,8 @@ constexpr uint32 ROLL_MS = 60 * IN_MILLISECONDS;       // how often a character 
 constexpr uint32 RETRY_MS = 10 * IN_MILLISECONDS;      // how often a visit that is due looks for a visitor
 constexpr uint32 ARRIVE_MS = 30 * IN_MILLISECONDS;     // for the teleport
 constexpr uint32 APPROACH_MS = 240 * IN_MILLISECONDS;  // for the ride
-constexpr uint32 ANSWER_MS = 120 * IN_MILLISECONDS;    // without an answer it leaves
+constexpr uint32 WARN_MS = 30 * IN_MILLISECONDS;       // without an answer the bot says it will leave
+constexpr uint32 ANSWER_MS = 60 * IN_MILLISECONDS;     // without an answer it leaves
 constexpr uint32 AWAY_MS = 30 * IN_MILLISECONDS;       // the character may be gone this long
 constexpr uint32 AWAY_STAKE_MS = 120 * IN_MILLISECONDS;  // the same while a stake is down
 constexpr uint32 LINE_MS = 5 * IN_MILLISECONDS;        // between two lines
@@ -165,6 +166,7 @@ struct Visit
     uint32 away = 0;       // ms the character has been out of reach
     bool following = false;
     bool greeted = false;  // it said something: the visit counts
+    bool warned = false;   // about the end of its patience, in this phase
     LineBook::Texts lines;
     std::size_t line = 0;
     Buff buff{};
@@ -509,12 +511,14 @@ void SetPhase(Visit& visit, Phase phase)
     visit.phase = phase;
     visit.inPhase = 0;
     visit.sinceStep = 0;
+    visit.warned = false;
 }
 
 // It got an answer it has to ask about again: its patience starts over.
 void WaitAgain(Visit& visit)
 {
     visit.inPhase = 0;
+    visit.warned = false;
 }
 
 void Follow(Visit& visit, Player* bot, Player* player, bool on)
@@ -868,6 +872,11 @@ bool LosesPatience(Visit& visit, Player* bot, Player* player)
         else
             Decline(visit, bot, player, "death_roller.leave_" + wait, "leaves, no answer");
         return true;
+    }
+    if (visit.inPhase >= WARN_MS && !visit.warned)
+    {
+        visit.warned = true;
+        Say(visit, bot, "death_roller.warn_" + wait);
     }
     return false;
 }
