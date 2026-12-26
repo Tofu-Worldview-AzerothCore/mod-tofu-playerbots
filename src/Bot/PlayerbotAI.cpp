@@ -9,6 +9,7 @@
 #include "TofuAutonomousAlt.h"
 #include "TofuElites.h"
 #include "TofuPopulation.h"
+#include "TofuReception.h"
 #include "TofuSeek.h"
 #include "AiFactory.h"
 #include "BudgetValues.h"
@@ -260,7 +261,10 @@ PlayerbotAI::~PlayerbotAI()
         delete aiObjectContext;
 
     if (bot)
+    {
+        TofuReception::Clear(bot->GetGUID());
         PlayerbotsMgr::instance().RemovePlayerBotData(bot->GetGUID(), true);
+    }
 }
 
 void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
@@ -789,6 +793,10 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
                                       type != CHAT_MSG_WHISPER, &fromPlayer))
         return;
 
+    // Tofu: "reception on" and "reception off", and a bot that is ignoring its master.
+    if (TofuReception::Consumes(bot, &fromPlayer, filtered))
+        return;
+
     if (filtered.substr(0, 6) == "debug ")
     {
         std::string response = HandleRemoteCommand(filtered.substr(6));
@@ -1139,6 +1147,10 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
         (!GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_ALLOW_ALL, type != CHAT_MSG_WHISPER, fromPlayer)))
         return;
 
+    // Tofu: "reception on" and "reception off", and a bot that is ignoring its master.
+    if (TofuReception::Consumes(bot, fromPlayer, filtered))
+        return;
+
     if (filtered.substr(0, 6) == "debug ")
     {
         std::string const response = HandleRemoteCommand(filtered.substr(6));
@@ -1259,6 +1271,9 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
         return;
 
     if (!bot || !bot->IsInWorld() || bot->IsDuringRemoveFromWorld())
+        return;
+
+    if (TofuReception::DropsBotPacket(bot, packet))
         return;
 
     switch (packet.GetOpcode())
@@ -1588,11 +1603,16 @@ int32 PlayerbotAI::CalculateGlobalCooldown(uint32 spellid)
 
 void PlayerbotAI::HandleMasterIncomingPacket(WorldPacket const& packet)
 {
+    // Tofu: an ignoring bot does not react to what its master does.
+    if (TofuReception::DropsMasterPacket(bot, packet))
+        return;
     masterIncomingPacketHandlers.AddPacket(packet);
 }
 
 void PlayerbotAI::HandleMasterOutgoingPacket(WorldPacket const& packet)
 {
+    if (TofuReception::DropsMasterPacket(bot, packet))
+        return;
     masterOutgoingPacketHandlers.AddPacket(packet);
 }
 

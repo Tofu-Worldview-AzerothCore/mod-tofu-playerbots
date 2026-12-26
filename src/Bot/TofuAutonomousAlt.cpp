@@ -27,6 +27,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SpellInfo.h"
 #include "Timer.h"
+#include "TofuReception.h"
 #include "Trainer.h"
 #include "TravelMgr.h"
 
@@ -935,6 +936,7 @@ bool LeavesFlightsToTofuBots(Player* bot)
     return master && master != bot && IsRealPlayer(master);
 }
 
+// Without the bots that ignore him (TofuReception).
 std::vector<Player*> MultiboxAltsOf(Player* main)
 {
     std::vector<Player*> alts;
@@ -948,7 +950,7 @@ std::vector<Player*> MultiboxAltsOf(Player* main)
         if (!member || member == main || !member->IsInWorld() || !member->GetSession())
             continue;
         PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
-        if (memberAI && memberAI->GetMaster() == main && IsAltWithRealPlayer(member))
+        if (memberAI && memberAI->GetMaster() == main && IsAltWithRealPlayer(member) && !TofuReception::Ignoring(member))
             alts.push_back(member);
     }
     return alts;
