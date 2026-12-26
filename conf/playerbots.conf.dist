@@ -200,7 +200,7 @@ Playerbots.TofuModes.CityMinMinutes = 15
 Playerbots.TofuModes.CityMaxMinutes = 60
 Playerbots.TofuModes.HuntingMaxMinutes = 60
 
-# Tofu: visits. Very rarely a normal bot of the fixed population rides up to a character a human plays, for one event: a class buff with a story, a death roll for gold, a riddle with a prize, a shell game, a drunk with an old debt, or a tax collector, real or fake. The character rolls for a visit once a minute while online and not AFK, so the number of bots and players does not matter; a visit that is due waits until the character is outdoors in the open world and out of combat. The visitor fits the zone: at least its lowest level, at most its highest or the character's own (ZoneBracket). Test: .playerbots seek [event]. Needs TofuPopulation.Enable = 1. Read at server start only.
+# Tofu: visits. Very rarely a normal bot of the fixed population rides up to a character a human plays, for one event: a class buff with a story, a death roll for gold, a riddle with a prize, a shell game, a drunk with an old debt, a tax collector, real or fake, or a veteran with a gift. The character rolls for a visit once a minute while online and not AFK, so the number of bots and players does not matter; a visit that is due waits until the character is outdoors in the open world and out of combat. The visitor fits the zone: at least its lowest level, at most its highest or the character's own (ZoneBracket). Test: .playerbots seek [event]. Needs TofuPopulation.Enable = 1. Read at server start only.
 #   Enable        - 0 (off) or 1
 #   HoursPerVisit - hours played by one character per visit, on average, whatever the number of events
 #   MaxStakeGold  - the highest stake of a death roll
@@ -216,6 +216,7 @@ Playerbots.TofuSeek.RiddlerWeight = 1
 Playerbots.TofuSeek.ShellWeight = 1
 Playerbots.TofuSeek.DrunkWeight = 1
 Playerbots.TofuSeek.TaxWeight = 1
+Playerbots.TofuSeek.VeteranWeight = 1
 
 ####################################################################################################
 

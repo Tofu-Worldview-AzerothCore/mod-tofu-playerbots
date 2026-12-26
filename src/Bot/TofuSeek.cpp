@@ -33,6 +33,7 @@
 #include "SpellMgr.h"
 #include "StringFormat.h"
 #include "TofuPopulation.h"
+#include "TofuSeekGifts.h"
 #include "TofuSeekLines.h"
 #include "TofuTemperament.h"
 #include "World.h"
@@ -125,6 +126,8 @@ constexpr std::array<City, 10> CITIES = {{
     {RACE_BLOODELF, 911, "Silvermoon"}
 }};
 
+constexpr uint32 VETERAN_GEAR_PCT = 50;  // else an elixir or two potions, half each
+
 constexpr uint32 FIRST_ROLL = 100;
 constexpr uint32 MIN_PURSE = 10 * SILVER;  // nobody comes to a character with less for a stake
 
@@ -146,6 +149,7 @@ enum class Kind : uint8
     DRUNK,
     TAXMAN,
     FRAUD,
+    VETERAN,
 };
 
 enum class Side : uint8
@@ -173,6 +177,7 @@ constexpr std::array EVENTS = {
     Event{"drunk", "drunk", "drunk", "DrunkWeight", Side::OWN},
     Event{"tax collector", "taxman", "tax_collector", "TaxWeight", Side::OWN, 1},
     Event{"fake tax collector", "fraud", "fake_tax_collector", "TaxWeight", Side::OWN, 1},
+    Event{"generous veteran", "veteran", "veteran", "VeteranWeight", Side::OWN},
 };
 
 enum class Phase : uint8
@@ -261,7 +266,8 @@ struct Visit
     bool cheats = false;
     bool collects = false;  // the drunk wants gold
     City const* city = nullptr;  // the tax collector's
-    std::string cup;  // for the lines
+    std::string item;  // for the lines
+    std::string cup;
     std::string otherCup;
 };
 
@@ -360,6 +366,16 @@ std::vector<std::string> const LINE_KEYS = {
     "fake_tax_collector.exposed",
     "fake_tax_collector.too_poor",
     "fake_tax_collector.pays_off",
+    "veteran.greetings",
+    "veteran.ask_again",
+    "veteran.warn_answer",
+    "veteran.leave_answer",
+    "veteran.refused",
+    "veteran.gives_gear",
+    "veteran.gives_elixir",
+    "veteran.gives_potions",
+    "veteran.letters.bags_full.subject",
+    "veteran.letters.bags_full.body",
     "death_roller.greetings",
     "death_roller.rules",
     "death_roller.ask_again",
@@ -589,6 +605,7 @@ std::string Fill(Visit const& visit, std::string const& text)
                          {"cup", visit.cup},
                          {"other_cup", visit.otherCup},
                          {"city", visit.city ? visit.city->name : ""},
+                         {"item", visit.item},
                          {"answer", FirstAnswer(riddle(2))},
                          {"bot", visit.botName}});
 }
@@ -643,10 +660,11 @@ void SendMail(ObjectGuid to, uint32 fromBot, std::string const& subject, std::st
     CharacterDatabase.CommitTransaction(trans);
 }
 
-// `letter`: an entry of death_roller.letters.
+// `letter`: an entry of death_roller.letters, which all events share; the veteran has a bags_full of its own.
 void SendLetter(Visit const& visit, std::string const& letter, uint32 money, Item* item = nullptr)
 {
-    std::string const key = "death_roller.letters." + letter;
+    std::string const key =
+        (visit.kind == Kind::VETERAN && letter == "bags_full" ? "veteran.letters." : "death_roller.letters.") + letter;
     SendMail(visit.player, visit.bot.GetCounter(), Fill(visit, Pick(key + ".subject").front()),
              Fill(visit, Pick(key + ".body").front()), money, item);
 }
@@ -794,7 +812,7 @@ bool CanAfford(Player* player, Kind kind)
 }
 
 // Its first lines end with a question to answer with yes or no. The others first wait for any answer.
-bool AsksAtOnce(Kind kind) { return kind == Kind::DRUNK || kind == Kind::TAXMAN || kind == Kind::FRAUD; }
+bool AsksAtOnce(Kind kind) { return kind >= Kind::DRUNK; }
 
 // The entry with what it says first.
 char const* OpeningOf(Visit const& visit)
@@ -1294,6 +1312,46 @@ void CallFraud(Visit& visit, Player* bot, Player* player)
     Decline(visit, bot, player, "exposed", "was exposed and pays");
 }
 
+std::string ItemLink(uint32 entry)
+{
+    ItemTemplate const* item = sObjectMgr->GetItemTemplate(entry);
+    return item ? Acore::StringFormat("|c{:08x}|Hitem:{}:0:0:0:0:0:0:0:0|h[{}]|h|r", ItemQualityColors[item->Quality], entry,
+                                      item->Name1)
+                : "";
+}
+
+void AnswerVeteran(Visit& visit, Player* bot, Player* player, bool yes)
+{
+    if (!yes)
+    {
+        Decline(visit, bot, player, "refused", "keeps its gift");
+        return;
+    }
+
+    if (urand(0, 99) < VETERAN_GEAR_PCT)
+        if (Upgrade const upgrade = FindUpgrade(player); upgrade.item)
+        {
+            visit.item = ItemLink(upgrade.item);
+            // Bound, so that it is worn and not sold.
+            GiveItems(visit, player, upgrade.item, 1, upgrade.randomProperty, true);
+            Decline(visit, bot, player, "gives_gear", "gives gear");
+            return;
+        }
+    if (urand(0, 1))
+    {
+        uint32 const elixir = FindElixir(player);
+        visit.item = ItemLink(elixir);
+        GiveItems(visit, player, elixir, 1);
+        Decline(visit, bot, player, "gives_elixir", "gives an elixir");
+        return;
+    }
+    std::vector<uint32> const potions = FindPotions(player);
+    visit.item = potions[0] == potions[1] ? "2 " + ItemLink(potions[0]) : ItemLink(potions[0]) + " and " + ItemLink(potions[1]);
+    for (uint32 potion : potions)
+        GiveItems(visit, player, potion, 1);
+    Decline(visit, bot, player, "gives_potions", "gives potions");
+}
+
 // One tick with both of them there and the character out of combat.
 void Talk(Visit& visit, Player* bot, Player* player)
 {
@@ -1412,7 +1470,7 @@ void Talk(Visit& visit, Player* bot, Player* player)
         {
             if (input.text.empty())
                 return;
-            if (visit.kind != Kind::DRUNK && IsAnswer(input.text, FRAUD_WORDS))
+            if ((visit.kind == Kind::TAXMAN || visit.kind == Kind::FRAUD) && IsAnswer(input.text, FRAUD_WORDS))
             {
                 CallFraud(visit, bot, player);
                 return;
@@ -1428,6 +1486,8 @@ void Talk(Visit& visit, Player* bot, Player* player)
             }
             else if (visit.kind == Kind::DRUNK)
                 AnswerDrunk(visit, bot, player, answer == Answer::YES);
+            else if (visit.kind == Kind::VETERAN)
+                AnswerVeteran(visit, bot, player, answer == Answer::YES);
             else
                 AnswerTaxman(visit, bot, player, answer == Answer::YES);
             return;
