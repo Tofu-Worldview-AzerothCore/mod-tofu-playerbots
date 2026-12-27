@@ -11,7 +11,7 @@ Fork of [mod-playerbots](https://github.com/mod-playerbots/mod-playerbots) by th
 
 ## Install
 
-Clone into `modules/` of your AzerothCore source, re-run CMake, and rebuild. Copy `conf/playerbots.conf.dist` to `playerbots.conf`.
+Clone into your AzerothCore source: `git clone https://github.com/Tofu-Worldview-AzerothCore/mod-tofu-playerbots modules/mod-playerbots`, re-run CMake, and rebuild. Copy `conf/playerbots.conf.dist` to `playerbots.conf`.
 
 Requires the [Playerbot branch of AzerothCore](https://github.com/mod-playerbots/azerothcore-wotlk/tree/Playerbot).
 
