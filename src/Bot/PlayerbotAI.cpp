@@ -8,6 +8,7 @@
 #include "TofuBotChannel.h"
 #include "TofuAutonomousAlt.h"
 #include "TofuElites.h"
+#include "TofuFamily.h"
 #include "TofuPopulation.h"
 #include "TofuReception.h"
 #include "TofuSeek.h"
@@ -4687,7 +4688,8 @@ Player* PlayerbotAI::FindNewMaster()
 
     Player* groupLeader = GetGroupLeader();
     PlayerbotAI* leaderBotAI = GET_PLAYERBOT_AI(groupLeader);
-    if (!leaderBotAI || IsSelfBot(groupLeader))
+    // Tofu: a player's character takes only a player who may control it (TofuFamily::MayBecomeMaster).
+    if ((!leaderBotAI || IsSelfBot(groupLeader)) && TofuFamily::MayBecomeMaster(bot, groupLeader))
         return groupLeader;
 
     // Find the real player in group
@@ -4698,7 +4700,7 @@ Player* PlayerbotAI::FindNewMaster()
             continue;
 
         PlayerbotAI* memberBotAI = GET_PLAYERBOT_AI(member);
-        if ((!memberBotAI || IsSelfBot(member)) && !bot->InBattleground())
+        if ((!memberBotAI || IsSelfBot(member)) && !bot->InBattleground() && TofuFamily::MayBecomeMaster(bot, member))
             return member;
 
         if (bot->InBattleground() && bot->GetBattleground() &&

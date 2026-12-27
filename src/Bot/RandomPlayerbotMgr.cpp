@@ -8,6 +8,7 @@
 #include "TofuAutonomousAlt.h"
 #include "TofuEliteFights.h"
 #include "TofuElites.h"
+#include "TofuFamily.h"
 #include "TofuGearTiers.h"
 #include "TofuModes.h"
 #include "TofuPopulation.h"
@@ -3295,7 +3296,7 @@ void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
         {
             Player* member = gref->GetSource();
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-            if (botAI && member == player && (!botAI->GetMaster() || GET_PLAYERBOT_AI(botAI->GetMaster())))
+            if (botAI && member == player && (!botAI->GetMaster() || GET_PLAYERBOT_AI(botAI->GetMaster())) && TofuFamily::MayBecomeMaster(bot, player))
             {
                 if (!bot->InBattleground())
                 {

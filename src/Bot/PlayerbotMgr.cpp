@@ -6,7 +6,7 @@
 
 #include "PlayerbotMgr.h"
 #include "TofuBotChannel.h"
-#include "TofuBotPermit.h"
+#include "TofuFamily.h"
 #include "PlayerbotsDatabase.h"
 #include "BroadcastHelper.h"
 #include "ChannelMgr.h"
@@ -37,9 +37,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <iomanip>
 #include <memory>
-#include <openssl/sha.h>
 #include <string>
 #include <vector>
 #include <unordered_set>
@@ -112,14 +110,17 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
     bool sameGuild = sPlayerbotAIConfig.AllowGuildBots && guild && guild->GetMember(playerGuid);
     bool addClassBot = sRandomPlayerbotMgr.IsAddclassBot(playerGuid.GetCounter());
     bool linkedAccount = sPlayerbotAIConfig.AllowTrustedAccountBots && IsAccountLinked(accountId, masterAccountId);
+    // Tofu: a GM may add any character, random bots included.
+    bool const gameMaster = masterSession && masterSession->GetSecurity() >= SEC_GAMEMASTER;
 
     bool allowed = true;
     std::ostringstream out;
     std::string botName;
     sCharacterCache->GetCharacterNameByGuid(playerGuid, botName);
-    // Tofu: or a module permits this one login (TofuBotPermit.h).
-    if (!isRndbot && !sameAccount && !sameGuild && !addClassBot && !linkedAccount && !TofuBotPermit::Allows(masterAccountId, playerGuid))
+    if (!isRndbot && !gameMaster && !sameAccount && !sameGuild && !addClassBot && !linkedAccount)
     {
+        if (TofuFamily::HandleRefused(masterPlayer, playerGuid))
+            return;
         allowed = false;
         out << "Failure: You are not allowed to control bot " << botName.c_str();
     }
@@ -248,10 +249,8 @@ void PlayerbotHolder::ClearPendingLogins()
 
 bool PlayerbotHolder::IsAccountLinked(uint32 accountId, uint32 linkedAccountId)
 {
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_LINK);
-    stmt->SetData(0, accountId);
-    stmt->SetData(1, linkedAccountId);
-    return PlayerbotsDatabase.Query(stmt) != nullptr;
+    // Tofu: links are families, kept in memory by another module.
+    return TofuFamily::Shares(accountId, linkedAccountId);
 }
 
 void PlayerbotHolder::HandlePlayerBotLoginCallback(PlayerbotLoginQueryHolder const& holder, WorldSession* botSession)
@@ -774,7 +773,7 @@ std::string const PlayerbotHolder::ProcessBotCommand(std::string const cmd, Obje
         }
 
         AddPlayerBot(guid, masterAccountId);
-        return "ok";
+        return botLoading.contains(guid) ? "ok" : "not added";
     }
     else if (cmd == "remove" || cmd == "logout" || cmd == "rm")
     {
@@ -1375,6 +1374,14 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
                 }
             }
 
+            // Tofu: not a word about accounts he may not use, not even that they exist.
+            if (master && master->GetSession()->GetSecurity() < SEC_GAMEMASTER && accountId != master->GetSession()->GetAccountId() &&
+                !IsAccountLinked(accountId, master->GetSession()->GetAccountId()))
+            {
+                messages.push_back("Neither account nor character '" + s + "' found");
+                continue;
+            }
+
             QueryResult results = CharacterDatabase.Query("SELECT name FROM characters WHERE account = {}", accountId);
             if (results)
             {
@@ -1416,6 +1423,13 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
         {
             out << "character not found";
         }
+        // Tofu: "*" takes only his own out of the group; a name he typed himself asks its account.
+        else if (master && expanded && (cmdStr == "add" || cmdStr == "login") &&
+                 master->GetSession()->GetSecurity() < SEC_GAMEMASTER &&
+                 sCharacterCache->GetCharacterAccountIdByGuid(member) != master->GetSession()->GetAccountId() &&
+                 !IsAccountLinked(sCharacterCache->GetCharacterAccountIdByGuid(member), master->GetSession()->GetAccountId()) &&
+                 !sRandomPlayerbotMgr.IsAddclassBot(member.GetCounter()))
+            out << "not yours";
         else if (master && member != master->GetGUID())
         {
             out << ProcessBotCommand(cmdStr, member, master->GetGUID(),
@@ -1923,134 +1937,4 @@ PlayerbotMgr* PlayerbotsMgr::GetPlayerbotMgr(Player* player)
     }
 
     return nullptr;
-}
-
-void PlayerbotMgr::HandleSetSecurityKeyCommand(Player* player, std::string const& key)
-{
-    uint32 accountId = player->GetSession()->GetAccountId();
-
-    // Hash the security key using SHA-256
-    unsigned char hash[SHA256_DIGEST_LENGTH];
-    SHA256((unsigned char*)key.c_str(), key.size(), hash);
-
-    // Convert the hash to a hexadecimal string
-    std::ostringstream hashedKey;
-    for (int i = 0; i < SHA256_DIGEST_LENGTH; ++i)
-        hashedKey << std::hex << std::setw(2) << std::setfill('0') << (int)hash[i];
-
-    // Store the hashed key in the database
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_REP_ACCOUNT_KEY);
-    stmt->SetData(0, accountId);
-    stmt->SetData(1, hashedKey.str());
-    PlayerbotsDatabase.Execute(stmt);
-
-    ChatHandler(player->GetSession()).PSendSysMessage("Security key set successfully.");
-}
-
-void PlayerbotMgr::HandleLinkAccountCommand(Player* player, std::string const& accountName, std::string const& key)
-{
-    QueryResult result = LoginDatabase.Query("SELECT id FROM account WHERE username = '{}'", accountName);
-    if (!result)
-    {
-        ChatHandler(player->GetSession()).PSendSysMessage("Account not found.");
-        return;
-    }
-
-    Field* fields = result->Fetch();
-    uint32 linkedAccountId = fields[0].Get<uint32>();
-
-    PlayerbotsDatabasePreparedStatement* keyStmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_KEY);
-    keyStmt->SetData(0, linkedAccountId);
-    PreparedQueryResult keyResult = PlayerbotsDatabase.Query(keyStmt);
-    if (!keyResult)
-    {
-        ChatHandler(player->GetSession()).PSendSysMessage("Invalid security key.");
-        return;
-    }
-
-    // Hash the provided key
-    unsigned char hash[SHA256_DIGEST_LENGTH];
-    SHA256((unsigned char*)key.c_str(), key.size(), hash);
-
-    // Convert the hash to a hexadecimal string
-    std::ostringstream hashedKey;
-    for (int i = 0; i < SHA256_DIGEST_LENGTH; ++i)
-        hashedKey << std::hex << std::setw(2) << std::setfill('0') << (int)hash[i];
-
-    // Compare the hashed key with the stored hashed key
-    std::string storedKey = keyResult->Fetch()->Get<std::string>();
-    if (hashedKey.str() != storedKey)
-    {
-        ChatHandler(player->GetSession()).PSendSysMessage("Invalid security key.");
-        return;
-    }
-
-    uint32 accountId = player->GetSession()->GetAccountId();
-    PlayerbotsDatabasePreparedStatement* linkStmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_INS_ACCOUNT_LINK);
-    linkStmt->SetData(0, accountId);
-    linkStmt->SetData(1, linkedAccountId);
-    PlayerbotsDatabase.Execute(linkStmt);
-
-    linkStmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_INS_ACCOUNT_LINK);
-    linkStmt->SetData(0, linkedAccountId);
-    linkStmt->SetData(1, accountId);
-    PlayerbotsDatabase.Execute(linkStmt);
-
-    ChatHandler(player->GetSession()).PSendSysMessage("Account linked successfully.");
-}
-
-void PlayerbotMgr::HandleViewLinkedAccountsCommand(Player* player)
-{
-    uint32 accountId = player->GetSession()->GetAccountId();
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_LINKS_BY_ACCOUNT);
-    stmt->SetData(0, accountId);
-    PreparedQueryResult result = PlayerbotsDatabase.Query(stmt);
-
-    if (!result)
-    {
-        ChatHandler(player->GetSession()).PSendSysMessage("No linked accounts.");
-        return;
-    }
-
-    ChatHandler(player->GetSession()).PSendSysMessage("Linked accounts:");
-    do
-    {
-        Field* fields = result->Fetch();
-        uint32 linkedAccountId = fields[0].Get<uint32>();
-
-        QueryResult accountResult = LoginDatabase.Query("SELECT username FROM account WHERE id = {}", linkedAccountId);
-        if (accountResult)
-        {
-            Field* accountFields = accountResult->Fetch();
-            std::string username = accountFields[0].Get<std::string>();
-            ChatHandler(player->GetSession()).PSendSysMessage("- {}", username.c_str());
-        }
-        else
-        {
-            ChatHandler(player->GetSession()).PSendSysMessage("- Unknown account");
-        }
-    } while (result->NextRow());
-}
-
-void PlayerbotMgr::HandleUnlinkAccountCommand(Player* player, std::string const& accountName)
-{
-    QueryResult result = LoginDatabase.Query("SELECT id FROM account WHERE username = '{}'", accountName);
-    if (!result)
-    {
-        ChatHandler(player->GetSession()).PSendSysMessage("Account not found.");
-        return;
-    }
-
-    Field* fields = result->Fetch();
-    uint32 linkedAccountId = fields[0].Get<uint32>();
-    uint32 accountId = player->GetSession()->GetAccountId();
-
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_ACCOUNT_LINK);
-    stmt->SetData(0, accountId);
-    stmt->SetData(1, linkedAccountId);
-    stmt->SetData(2, linkedAccountId);
-    stmt->SetData(3, accountId);
-    PlayerbotsDatabase.Execute(stmt);
-
-    ChatHandler(player->GetSession()).PSendSysMessage("Account unlinked successfully.");
 }
