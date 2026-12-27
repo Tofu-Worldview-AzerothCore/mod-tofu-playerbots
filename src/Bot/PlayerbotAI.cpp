@@ -240,7 +240,7 @@ PlayerbotAI::PlayerbotAI(Player* bot)
     masterIncomingPacketHandlers.AddHandler(CMSG_QUESTGIVER_ACCEPT_QUEST, "accept quest");
     masterIncomingPacketHandlers.AddHandler(CMSG_QUEST_CONFIRM_ACCEPT, "confirm quest");
     // Tofu: a shared quest is accepted from the quest window the server sends the bot after marking the share
-    // (the master's CMSG_PUSHQUESTTOPARTY reached bots before the mark, so every share was dropped).
+    // (the master's CMSG_PUSHQUESTTOPARTY reaches bots before the mark).
     botOutgoingPacketHandlers.AddHandler(SMSG_QUESTGIVER_QUEST_DETAILS, "quest share");
     botOutgoingPacketHandlers.AddHandler(SMSG_QUESTUPDATE_COMPLETE, "quest update complete");
     botOutgoingPacketHandlers.AddHandler(SMSG_QUESTUPDATE_ADD_KILL, "quest update add kill");
@@ -5098,7 +5098,7 @@ bool PlayerbotAI::IsOpposing(uint8 race1, uint8 race2)
     return (IsAlliance(race1) && !IsAlliance(race2)) || (!IsAlliance(race1) && IsAlliance(race2));
 }
 
-// Tofu (2026-12-20): stock CanCastSpell treats SPELL_FAILED_NOT_SHAPESHIFT as castable, so a druid in a form retried a caster-only spell (a quest spell, a racial, an item's spell) forever. Only druids, only spells that work in caster form, never a form spell, never while flying.
+// Tofu: stock CanCastSpell treats SPELL_FAILED_NOT_SHAPESHIFT as castable, so a druid in a form retried a caster-only spell (a quest spell, a racial, an item's spell) forever. Only druids, only spells that work in caster form, never a form spell, never while flying.
 bool PlayerbotAI::TofuLeaveDruidFormFor(SpellInfo const* spellInfo)
 {
     if (!spellInfo || bot->getClass() != CLASS_DRUID)

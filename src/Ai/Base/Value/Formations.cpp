@@ -72,7 +72,7 @@ static bool TofuRidingShape(Player* master, Player* bot)
     return TofuIsRiding(master) || (bot && bot->GetVehicle()) || (!master && TofuIsRiding(bot));
 }
 
-// Tofu: how far from the master the farthest place of a shape may be, close and wide (Chris, 2026-12-24); twice that in the riding shape. More bots stand closer together instead. Under the 30 yards at which a druid shifts to catch up, and inside healing range.
+// Tofu: how far from the master the farthest place of a shape may be, close and wide; twice that in the riding shape. More bots stand closer together instead. Under the 30 yards at which a druid shifts to catch up, and inside healing range.
 static constexpr float TOFU_REACH_CLOSE = 18.0f;
 static constexpr float TOFU_REACH_WIDE = 26.0f;
 static constexpr float TOFU_REACH_RIDING_SCALE = 2.0f;
@@ -355,7 +355,7 @@ class QueueFormation : public MoveAheadFormation
 public:
     QueueFormation(PlayerbotAI* botAI) : MoveAheadFormation(botAI, "queue") {}
 
-    // Tofu: single file straight behind the master, the n-th follower n gaps back; before, each bot followed the one ahead of it at FollowDistance and the stock full-circle follow angle, so the file curled.
+    // Tofu: single file straight behind the master, the n-th follower n gaps back.
     WorldLocation GetLocationInternal() override
     {
         if (!GetMaster())
@@ -381,7 +381,7 @@ private:
     }
 };
 
-// Tofu: a V with the master at its point: followers ordered tanks, melee, ranged, healers alternate left and right, the n-th pair n gaps back and n gaps out, so the line straight behind the master stays free. Replaces the stock role-row arrow (Arrow.cpp, removed; its rows are the ranks formation).
+// Tofu: a V with the master at its point: followers ordered tanks, melee, ranged, healers alternate left and right, the n-th pair n gaps back and n gaps out, so the line straight behind the master stays free. The stock role-row arrow is the ranks formation here.
 class ArrowFormation : public MoveAheadFormation
 {
 public:
@@ -501,7 +501,7 @@ class NearFormation : public MoveAheadFormation
 public:
     NearFormation(PlayerbotAI* botAI) : MoveAheadFormation(botAI, "near") {}
 
-    // Tofu: a slot in the fan behind the master (GetFanAngle), always two spacings out (four when wide): more bots stand closer together on the arc, they never widen it; before, a ring at FollowDistance starting 22.5 degrees from the master's facing, so end slots stood in front of him.
+    // Tofu: a slot in the fan behind the master (GetFanAngle), always two spacings out (four when wide): more bots stand closer together on the arc, they never widen it.
     WorldLocation GetLocationInternal() override
     {
         Player* master = GetMaster();
@@ -572,7 +572,7 @@ private:
     float GetRange() { return std::min(2.0f * GetSpacing() * GetWideScale(), TofuReach(GetMaster(), bot, TofuIsWide())); }
 };
 
-// Tofu: Phalanx (Chris, 2026-12-25): one tight block as close to square as the number of people allows, rows by role from
+// Tofu: Phalanx: one tight block as close to square as the number of people allows, rows by role from
 // the front, with the master in the middle of the first row that has his role and the bots placed around him.
 class LineFormation : public MoveAheadFormation
 {

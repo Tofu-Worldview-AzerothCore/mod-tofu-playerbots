@@ -1,5 +1,5 @@
 /*
- * Tofu Worldview: the report standard for a player's own bots (claude/reference/bot-reports.md in the project docs).
+ * Tofu Worldview: the report standard for a player's own bots.
  *
  * A report is told by result, not by bot: one line per result, each with how many bots and which. Event reports (a
  * quest share, accept, turn-in, abandon, a quest giver errand, a hard sync) are posted once by the module that owns the
