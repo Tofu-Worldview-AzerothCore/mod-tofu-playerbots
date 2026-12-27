@@ -16,6 +16,7 @@ namespace
 // Set once at startup, before any bot or player is online.
 TofuFamily::ShareCheck shareCheck;
 TofuFamily::RefusedHandler refusedHandler;
+TofuFamily::AddCheck addCheck;
 }  // namespace
 
 namespace TofuFamily
@@ -32,6 +33,13 @@ void SetRefusedHandler(RefusedHandler handler) { refusedHandler = std::move(hand
 bool HandleRefused(Player* player, ObjectGuid character)
 {
     return refusedHandler && player && refusedHandler(player, character);
+}
+
+void SetAddCheck(AddCheck check) { addCheck = std::move(check); }
+
+std::string WhyNotAdd(Player* player, ObjectGuid character)
+{
+    return addCheck ? addCheck(player, character) : std::string();
 }
 
 bool MayBecomeMaster(Player* bot, Player* player)

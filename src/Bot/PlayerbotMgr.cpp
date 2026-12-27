@@ -145,6 +145,16 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
             out << "Failure: You have added too many bots (more than " << sPlayerbotAIConfig.MaxAddedBots << ")";
         }
     }
+    // Tofu: another module's reasons, such as a character that was never played. Last, so a yes means that it logs in.
+    if (allowed && (masterPlayer || !sPlayerbotAIConfig.IsInRandomAccountList(accountId)))
+    {
+        if (std::string const why = TofuFamily::WhyNotAdd(masterPlayer, playerGuid); !why.empty())
+        {
+            allowed = false;
+            out << why;
+            LOG_DEBUG("playerbots", "Bot {} was not logged in: {}", botName, why);
+        }
+    }
     if (!allowed)
     {
         if (masterSession)

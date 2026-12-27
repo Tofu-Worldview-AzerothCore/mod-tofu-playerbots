@@ -11,6 +11,7 @@
 #include "ObjectGuid.h"
 
 #include <functional>
+#include <string>
 
 class Player;
 
@@ -26,6 +27,12 @@ bool Shares(uint32 accountId, uint32 otherAccountId);
 using RefusedHandler = std::function<bool(Player* player, ObjectGuid character)>;
 void SetRefusedHandler(RefusedHandler handler);
 bool HandleRefused(Player* player, ObjectGuid character);
+
+// Asked last before a character logs in as a bot: why it may not, a sentence for the player, or empty when it may. The
+// player is null for a bot nobody added (an autonomous alt). Not asked for a random or class bot nobody added.
+using AddCheck = std::function<std::string(Player* player, ObjectGuid character)>;
+void SetAddCheck(AddCheck check);
+std::string WhyNotAdd(Player* player, ObjectGuid character);
 
 // Whether a bot that looks for a new master may take this player. Random and class bots take anyone; a player's character only those who may control it.
 bool MayBecomeMaster(Player* bot, Player* player);
