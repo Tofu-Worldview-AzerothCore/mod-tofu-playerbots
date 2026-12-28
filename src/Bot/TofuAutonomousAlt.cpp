@@ -27,6 +27,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SpellInfo.h"
 #include "Timer.h"
+#include "TofuGroups.h"
 #include "TofuReception.h"
 #include "Trainer.h"
 #include "TravelMgr.h"
@@ -1070,7 +1071,7 @@ bool IsAltWithRealPlayer(Player* bot)
         return false;
 
     Player* master = botAI->GetMaster();
-    return master && master != bot && IsRealPlayer(master) && bot->GetGroup() && master->GetGroup() == bot->GetGroup();
+    return master && master != bot && IsRealPlayer(master) && TofuGroups::Together(bot, master);
 }
 
 bool NeedsAmmoRestock(Player* bot)

@@ -10,10 +10,16 @@
 #include "ObjectGuid.h"
 #include "PlayerbotRepository.h"
 #include "Playerbots.h"
+#include "TofuGroups.h"
 #include "WorldPacket.h"
 
 bool ResetAiAction::Execute(Event event)
 {
+    // Tofu: a player's own bot stays his while they are together, also when only one of them is in a Wintergrasp raid.
+    Player* const owner = botAI->GetMaster();
+    bool const keepsOwner = owner && IsRealPlayer(owner) && !sRandomPlayerbotMgr.IsRandomBot(bot) &&
+                            TofuGroups::Together(bot, owner);
+
     if (!event.getPacket().empty())
     {
         WorldPacket packet = event.getPacket();
@@ -42,10 +48,17 @@ bool ResetAiAction::Execute(Event event)
             {
                 return false;
             }
+            // Tofu: the core also sends an empty list to a bot that leaves only the Wintergrasp raid. After a
+            // battleground the reset still has to clear the battleground strategies.
+            if (keepsOwner && !botAI->HasStrategy("battleground", BOT_STATE_NON_COMBAT) &&
+                !botAI->HasStrategy("arena", BOT_STATE_NON_COMBAT))
+                return false;
         }
         // Tofu: a new group leader does not change whose bot this is, so a player's bot keeps its strategies.
         else if (packet.GetOpcode() == SMSG_GROUP_SET_LEADER)
         {
+            if (keepsOwner)
+                return false;
             Player* master = botAI->GetMaster();
             if (master && IsRealPlayer(master) && bot->GetGroup() && master->GetGroup() == bot->GetGroup())
                 return false;
@@ -55,7 +68,7 @@ bool ResetAiAction::Execute(Event event)
     {
         Group* botGroup = bot->GetGroup();
         Group* masterGroup = master->GetGroup();
-        if (botGroup && (!masterGroup || masterGroup != botGroup))
+        if (!keepsOwner && botGroup && (!masterGroup || masterGroup != botGroup))
             botAI->SetMaster(nullptr);
     }
     if (sRandomPlayerbotMgr.IsRandomBot(bot) && !bot->InBattleground())
