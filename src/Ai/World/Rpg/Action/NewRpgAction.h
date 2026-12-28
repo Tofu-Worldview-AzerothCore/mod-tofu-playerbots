@@ -19,6 +19,7 @@
 #include "QuestDef.h"
 #include "TravelMgr.h"
 #include <string>
+#include <unordered_map>
 
 class Player;
 
@@ -98,6 +99,11 @@ public:
     bool Execute(Event event) override;
 
     const uint32 npcStayTime = 8 * IN_MILLISECONDS;
+
+private:
+    // Tofu: NPCs it found no way to, and when; not chosen again for TOFU_NO_WAY_TIME.
+    bool TofuHasNoWayTo(ObjectGuid guid);
+    std::unordered_map<ObjectGuid, uint32> tofuNoWay;
 };
 
 class NewRpgDoQuestAction : public NewRpgBaseAction

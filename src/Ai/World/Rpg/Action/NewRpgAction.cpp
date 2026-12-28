@@ -418,6 +418,19 @@ bool NewRpgWanderRandomAction::Execute(Event /*event*/)
     return MoveRandomNear();
 }
 
+bool NewRpgWanderNpcAction::TofuHasNoWayTo(ObjectGuid guid)
+{
+    constexpr uint32 TOFU_NO_WAY_TIME = HOUR * IN_MILLISECONDS;
+
+    auto const it = tofuNoWay.find(guid);
+    if (it == tofuNoWay.end())
+        return false;
+    if (GetMSTimeDiffToNow(it->second) < TOFU_NO_WAY_TIME)
+        return true;
+    tofuNoWay.erase(it);
+    return false;
+}
+
 bool NewRpgWanderNpcAction::Execute(Event /*event*/)
 {
     if (SearchQuestGiverAndAcceptOrReward())
@@ -432,9 +445,12 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
     {
         // Prefer a giver with something to accept or reward, else any nearby npc; none -> IDLE
         ObjectGuid npcOrGo = NewRpgHelpers::FindQuestGiver(botAI);
+        if (TofuHasNoWayTo(npcOrGo))  // Tofu
+            npcOrGo.Clear();
         if (npcOrGo.IsEmpty())
         {
             GuidVector possibleTargets = AI_VALUE(GuidVector, "possible new rpg targets");
+            std::erase_if(possibleTargets, [this](ObjectGuid guid) { return TofuHasNoWayTo(guid); });  // Tofu
             if (!possibleTargets.empty())
             {
                 uint32 idx = urand(0, possibleTargets.size() - 1);
@@ -498,12 +514,17 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
     }
     else
     {
-        if (MoveWorldObjectTo(data.npcOrGo))
-            return true;
-        // NPC pathing failed (random offset in a wall, mmap hiccup, etc).
-        // Take a small random step so the next tick retries from a
-        // different spot instead of staring at the NPC from afar.
-        return MoveRandomNear(15.0f);
+        // Tofu: an NPC it finds no way to (on another floor, behind a wall) is left for another one; stock went on trying for the five minutes of this status, which had it, and a party behind it, run back and forth.
+        if (object)
+        {
+            TofuWalk const walk = TofuWalkTo(object);
+            if (walk != TofuWalk::NO_WAY)
+                return walk == TofuWalk::STARTED;
+            LOG_DEBUG("playerbots", "[New RPG] {} finds no way to {} (map {}, {:.1f} {:.1f} {:.1f}), {:.0f} yards away", bot->GetName(), object->GetName(), object->GetMapId(), object->GetPositionX(), object->GetPositionY(), object->GetPositionZ(), bot->GetExactDist(object));
+            tofuNoWay[data.npcOrGo] = getMSTime();
+        }
+        data.npcOrGo = ObjectGuid();
+        data.lastReach = 0;
     }
 
     return true;

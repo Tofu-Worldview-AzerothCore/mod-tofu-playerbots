@@ -25,6 +25,7 @@
 #include "ObjectMgr.h"
 #include "OutdoorPvPMgr.h"
 #include "PathGenerator.h"
+#include "MoveSpline.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -255,6 +256,41 @@ bool NewRpgBaseAction::MoveWorldObjectTo(ObjectGuid guid, float distance)
         z = object->GetPositionZ();
     }
     return MoveTo(mapId, x, y, z, false, false, false, true);
+}
+
+NewRpgBaseAction::TofuWalk NewRpgBaseAction::TofuWalkTo(WorldObject* object)
+{
+    constexpr float PROGRESS = 2.0f;
+    constexpr uint32 MAX_FAILURES = 2;
+
+    // It asks at every tick while it walks: after a pause this is a new walk, also to the same object.
+    if (tofuWalkTarget != object->GetGUID() || GetMSTimeDiffToNow(tofuWalkLastAsked) > questGiverRetryGap)
+        tofuWalkTarget.Clear();
+    tofuWalkLastAsked = getMSTime();
+    if (!tofuWalkTarget)
+    {
+        tofuWalkTarget = object->GetGUID();
+        tofuWalkNearest = FLT_MAX;
+        tofuWalkFailures = 0;
+    }
+
+    // The wait of a move covers its straight distance, at most MaxWaitForMove; the way around walls takes longer.
+    if (!bot->movespline->Finalized() || IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL) || !IsMovingAllowed())
+        return TofuWalk::WAITING;
+
+    float const distance = bot->GetExactDist(object);
+    if (distance + PROGRESS < tofuWalkNearest)
+    {
+        tofuWalkNearest = distance;
+        tofuWalkFailures = 0;
+    }
+    else if (++tofuWalkFailures >= MAX_FAILURES)
+    {
+        tofuWalkTarget.Clear();
+        return TofuWalk::NO_WAY;
+    }
+
+    return MoveWorldObjectTo(object->GetGUID()) ? TofuWalk::STARTED : TofuWalk::WAITING;
 }
 
 bool NewRpgBaseAction::MoveRandomNear(float moveStep, MovementPriority priority, WorldObject*)
@@ -606,8 +642,11 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     }
     info.questGiverLastTry = getMSTime();
 
+    bool const inReach = bot->CanInteractWithQuestGiver(object);
+    TofuWalk const walk = inReach ? TofuWalk::WAITING : TofuWalkTo(object);  // Tofu
+
     // Unreachable, or an offer the interaction never clears: let the status action and grinding resume.
-    if (GetMSTimeDiffToNow(info.questGiverSince) > questGiverGiveUpTime)
+    if (walk == TofuWalk::NO_WAY || GetMSTimeDiffToNow(info.questGiverSince) > questGiverGiveUpTime)
     {
         LOG_DEBUG("playerbots", "[New RPG] {} gives up on quest giver {}", bot->GetName(), npcOrGo.ToString());
         info.ignoredQuestGivers.insert(npcOrGo);
@@ -615,13 +654,13 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         return false;
     }
 
-    if (bot->CanInteractWithQuestGiver(object))
+    if (inReach)
     {
         InteractWithNpcOrGameObjectForQuest(npcOrGo);
         ForceToWait(5000);
         return true;
     }
-    return MoveWorldObjectTo(npcOrGo);
+    return walk == TofuWalk::STARTED;
 }
 
 static std::vector<float> GenerateRandomWeights(int n)

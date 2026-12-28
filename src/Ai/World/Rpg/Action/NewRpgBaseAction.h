@@ -76,6 +76,23 @@ protected:
     const uint32 questGiverGiveUpTime = 60 * IN_MILLISECONDS;
     // A longer pause (combat, eating) starts the timer over.
     const uint32 questGiverRetryGap = 5 * IN_MILLISECONDS;
+
+    /* Tofu: FOR A WALK TO AN NPC OR OBJECT */
+    enum class TofuWalk : uint8
+    {
+        WAITING,  // on the way, or it cannot move now
+        STARTED,
+        NO_WAY    // its walks end short of the object and bring it no closer
+    };
+    // One walk at a time: the next begins when the last one has ended, so a bot whose way ends below or behind the object
+    // does not run between ever new spots near it.
+    TofuWalk TofuWalkTo(WorldObject* object);
+
+private:
+    ObjectGuid tofuWalkTarget;
+    float tofuWalkNearest{0.0f};
+    uint32 tofuWalkFailures{0};
+    uint32 tofuWalkLastAsked{0};
 };
 
 #endif
