@@ -22,12 +22,15 @@ public:
 
     bool Execute(Event event) override;
     void EquipItems(ItemIds ids);
+    // Tofu: items the player named himself. Worn whatever they score and however they bind. onlyMissing: leaves alone what the bot already wears one of.
+    void EquipOrdered(Player* asker, ItemIds const& ids, bool onlyMissing);
     ItemIds SelectInventoryItemsToEquip();
 
 private:
     void EquipItem(FindItemVisitor* visitor);
     uint8 GetSmallestBagSlot();
     void EquipItem(Item* item);
+    uint8 OrderedSlot(Item* item, ItemIds const& named);
 };
 
 class EquipUpgradesPacketAction : public EquipAction

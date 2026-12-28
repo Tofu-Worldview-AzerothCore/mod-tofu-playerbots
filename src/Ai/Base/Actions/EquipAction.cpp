@@ -13,17 +13,94 @@
 #include "Playerbots.h"
 #include "StatsWeightCalculator.h"
 #include "TofuAutonomousAlt.h"
+#include "TofuBotItems.h"
 #include "TofuGearRules.h"
 
 #include <algorithm>
+#include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 bool EquipAction::Execute(Event event)
 {
     std::string const text = event.getParam();
     ItemIds ids = chat->parseItems(text);
-    EquipItems(ids);
+    EquipOrdered(event.getOwner(), ids, false);
     return true;
+}
+
+void EquipAction::EquipOrdered(Player* asker, ItemIds const& ids, bool onlyMissing)
+{
+    if (!asker)
+        asker = botAI->GetMaster();
+
+    for (uint32 itemId : ids)
+    {
+        FindItemByIdVisitor worn(itemId);
+        IterateItems(&worn, ITERATE_ITEMS_IN_EQUIP);
+        if (onlyMissing && !worn.GetResult().empty())
+            continue;
+
+        FindItemByIdVisitor carried(itemId);
+        IterateItems(&carried, ITERATE_ITEMS_IN_BAGS);
+        std::vector<Item*> const& items = carried.GetResult();
+        if (items.empty())
+            continue;
+
+        // A copy that is bound already goes first, so an unbound one stays tradeable.
+        auto const bound = std::find_if(items.begin(), items.end(), [](Item* item) { return item->IsSoulBound(); });
+        Item* item = bound != items.end() ? *bound : items.front();
+
+        if (std::optional<std::string> const said = TofuBotItems::RunEquipOrder(asker, bot, item, OrderedSlot(item, ids)))
+        {
+            botAI->TellMaster(*said);
+            continue;
+        }
+
+        TofuBotItems::OrderedEquip const ordered(bot);
+        EquipItem(item);
+    }
+}
+
+// Where a named item goes when it fits two slots and both are taken: never over another named item, over the worse ring or trinket, and into the main hand first. NULL_SLOT: the core picks.
+uint8 EquipAction::OrderedSlot(Item* item, ItemIds const& named)
+{
+    ItemTemplate const* proto = item->GetTemplate();
+    std::vector<uint8> slots;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (bot->FindEquipSlot(proto, slot, true) == slot)
+            slots.push_back(slot);
+    if (slots.size() < 2)
+        return NULL_SLOT;
+
+    StatsWeightCalculator calculator(bot);
+    calculator.SetItemSetBonus(false);
+    calculator.SetOverflowPenalty(false);
+    uint8 best = NULL_SLOT;
+    float lowest = 0.0f;
+    for (uint8 slot : slots)
+    {
+        Item* worn = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!worn)
+        {
+            // Empty, but not free under a two-handed weapon.
+            if (slot == EQUIPMENT_SLOT_OFFHAND && bot->IsTwoHandUsed())
+                continue;
+            return NULL_SLOT;
+        }
+        if (named.contains(worn->GetEntry()))
+            continue;
+        if (slot == EQUIPMENT_SLOT_MAINHAND)
+            return slot;
+        float const score = calculator.CalculateItem(worn->GetEntry(), worn->GetItemRandomPropertyId());
+        if (best == NULL_SLOT || score < lowest)
+        {
+            best = slot;
+            lowest = score;
+        }
+    }
+    return best;
 }
 
 void EquipAction::EquipItems(ItemIds ids)

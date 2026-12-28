@@ -9,7 +9,11 @@
 #ifndef _PLAYERBOT_TOFUBOTITEMS_H
 #define _PLAYERBOT_TOFUBOTITEMS_H
 
+#include "Define.h"
+
 #include <functional>
+#include <optional>
+#include <string>
 
 class Item;
 class Player;
@@ -34,6 +38,11 @@ private:
     Player const* previous;
 };
 bool IsOrderedEquip(Player const* bot);
+
+// Puts on an item a player named in chat ("e [item]", an outfit), better or not. asker: who gave the order, may be null. slot: NULL_SLOT lets the core pick. Returns what the bot says, or nothing when stock should put it on (bags). With no order set, stock does it all. Set once at startup, called from map threads.
+using EquipOrder = std::function<std::optional<std::string>(Player* asker, Player* bot, Item* item, uint8 slot)>;
+void SetEquipOrder(EquipOrder order);
+std::optional<std::string> RunEquipOrder(Player* asker, Player* bot, Item* item, uint8 slot);
 }  // namespace TofuBotItems
 
 #endif

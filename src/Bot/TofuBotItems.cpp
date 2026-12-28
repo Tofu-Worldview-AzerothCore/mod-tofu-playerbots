@@ -13,6 +13,7 @@ namespace TofuBotItems
 namespace
 {
 SellMarkCheck g_SellMarkCheck;
+EquipOrder g_EquipOrder;
 thread_local Player const* t_OrderedBot = nullptr;
 }  // namespace
 
@@ -25,4 +26,13 @@ OrderedEquip::OrderedEquip(Player const* bot) : previous(t_OrderedBot) { t_Order
 OrderedEquip::~OrderedEquip() { t_OrderedBot = previous; }
 
 bool IsOrderedEquip(Player const* bot) { return bot && t_OrderedBot == bot; }
+
+void SetEquipOrder(EquipOrder order) { g_EquipOrder = std::move(order); }
+
+std::optional<std::string> RunEquipOrder(Player* asker, Player* bot, Item* item, uint8 slot)
+{
+    if (!g_EquipOrder || !bot || !item)
+        return std::nullopt;
+    return g_EquipOrder(asker, bot, item, slot);
+}
 }  // namespace TofuBotItems
