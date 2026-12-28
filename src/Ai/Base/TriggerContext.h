@@ -66,6 +66,7 @@ public:
         creators["tofu gank hunt"] = &TriggerContext::tofu_gank_hunt;
         creators["tofu gank flee"] = &TriggerContext::tofu_gank_flee;
         creators["tofu run"] = &TriggerContext::tofu_run;
+        creators["tofu recover"] = &TriggerContext::tofu_recover;
         creators["tofu elite fight"] = &TriggerContext::tofu_elite_fight;
         creators["tofu greet"] = &TriggerContext::tofu_greet;
         creators["low health"] = &TriggerContext::LowHealth;
@@ -349,6 +350,7 @@ private:
     static Trigger* tofu_gank_hunt(PlayerbotAI* botAI) { return new TofuGankHuntTrigger(botAI); }
     static Trigger* tofu_gank_flee(PlayerbotAI* botAI) { return new TofuGankFleeTrigger(botAI); }
     static Trigger* tofu_run(PlayerbotAI* botAI) { return new TofuRunTrigger(botAI); }
+    static Trigger* tofu_recover(PlayerbotAI* botAI) { return new TofuRecoverTrigger(botAI); }
     static Trigger* tofu_elite_fight(PlayerbotAI* botAI) { return new TofuEliteFightTrigger(botAI); }
     static Trigger* tofu_greet(PlayerbotAI* botAI) { return new TofuGreetTrigger(botAI); }
     static Trigger* TargetCriticalHealth(PlayerbotAI* botAI) { return new TargetCriticalHealthTrigger(botAI); }

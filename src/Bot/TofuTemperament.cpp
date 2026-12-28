@@ -22,6 +22,7 @@
 #include "TofuEliteFights.h"
 #include "TofuElites.h"
 #include "TofuPopulation.h"
+#include "TofuRecovery.h"
 
 #include <algorithm>
 #include <mutex>
@@ -47,6 +48,8 @@ constexpr uint32 GREET_BOT_SECONDS = 1800;    // one bot to one character
 constexpr uint32 GREET_PLAYER_SECONDS = 60;   // all bots to one character
 constexpr uint32 DEATH_WINDOW_SECONDS = 600;  // MAX_CREATURE_DEATHS in this time: another zone, without a roll
 constexpr uint32 MAX_CREATURE_DEATHS = 3;
+constexpr float RESTORED_HEALTH = 99.0f;
+constexpr float RESTORED_MANA = 98.0f;
 
 constexpr char const* DISPOSITION_NAMES[DISPOSITION_COUNT] = {"passive",   "defensive",  "fearful",
                                                               "honorable", "aggressive", "foolhardy"};
@@ -90,6 +93,8 @@ struct Bot
     bool nerveRunning = false;  // in a fight, at low health
     uint32 runSince = 0;
     uint32 runPauseUntil = 0;
+
+    bool recovering = false;  // it fought a player and is not restored yet
 
     std::unordered_map<uint32, uint32> kills;        // victim -> count this session
     std::unordered_map<uint32, uint32> lastKill;     // victim -> unix time
@@ -179,6 +184,7 @@ bool GetTraits(uint32 guid, Bot& out)
     out.nerveRunning = bot.nerveRunning;
     out.runSince = bot.runSince;
     out.runPauseUntil = bot.runPauseUntil;
+    out.recovering = bot.recovering;
     return true;
 }
 
@@ -380,6 +386,36 @@ bool MayStartFight(Player* bot, Player* target)
     return last == it->second.lastKill.end() || Now() >= last->second + cooldown;
 }
 
+bool IsRestored(Player* bot)
+{
+    return bot->GetHealthPct() >= RESTORED_HEALTH &&
+           (!bot->GetMaxPower(POWER_MANA) || bot->GetPowerPct(POWER_MANA) >= RESTORED_MANA);
+}
+
+bool IsRecovering(Player* bot)
+{
+    Bot self;
+    return Applies(bot) && GetTraits(Low(bot), self) && self.recovering;
+}
+
+bool UpdateRecovery(Player* bot)
+{
+    if (!bot->IsAlive() || !IsRecovering(bot))
+        return false;
+
+    if (IsRestored(bot))
+    {
+        std::unique_lock lock(g_Mutex);
+        if (auto const it = g_Bots.find(Low(bot)); it != g_Bots.end())
+            it->second.recovering = false;
+        return false;
+    }
+
+    return !bot->IsInCombat() && CanAct(bot);
+}
+
+bool MayAttackNow(Player* bot, Player* target) { return MayStartFight(bot, target) && !IsRecovering(bot); }
+
 bool UpdateRunning(Player* bot)
 {
     if (!Applies(bot) || !CanAct(bot))
@@ -409,6 +445,8 @@ bool UpdateRunning(Player* bot)
         fights = true;
         enemyHealth = std::max(enemyHealth, enemy->GetHealthPct());
     }
+
+    bool const recovering = self.recovering || (fights && !bot->duel);
 
     if (fights)
     {
@@ -459,7 +497,8 @@ bool UpdateRunning(Player* bot)
         }
     }
 
-    if (shy != self.shyRunning || nerve != self.nerveRunning || since != self.runSince || pause != self.runPauseUntil)
+    if (shy != self.shyRunning || nerve != self.nerveRunning || since != self.runSince || pause != self.runPauseUntil ||
+        recovering != self.recovering)
     {
         std::unique_lock lock(g_Mutex);
         if (auto const it = g_Bots.find(guid); it != g_Bots.end())
@@ -468,6 +507,7 @@ bool UpdateRunning(Player* bot)
             it->second.nerveRunning = nerve;
             it->second.runSince = since;
             it->second.runPauseUntil = pause;
+            it->second.recovering = recovering;
         }
     }
 
@@ -515,6 +555,7 @@ void OnKill(Player* killer, Player* killed)
     {
         ++it->second.kills[victim];
         it->second.lastKill[victim] = Now();
+        it->second.recovering = true;
     }
     if (auto const it = g_Bots.find(victim); it != g_Bots.end())
         it->second.killer = Low(killer);
@@ -559,6 +600,8 @@ void OnDied(Player* player)
     self.killer = 0;
     self.shyRunning = false;
     self.nerveRunning = false;
+    if (killer)
+        self.recovering = true;
 
     // An elite unit counts its own deaths to players (TofuEliteFights) and comes back by itself.
     AfterDeath outcome =

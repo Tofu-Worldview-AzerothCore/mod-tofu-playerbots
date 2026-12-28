@@ -16,6 +16,7 @@
 #include "SpellAuraDefines.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
+#include "TofuRecovery.h"
 #include "TofuTemperament.h"
 #include "Unit.h"
 
@@ -80,7 +81,7 @@ bool PossibleTargetsValue::AcceptUnit(Unit* unit)
             Player* target = unit->ToPlayer();
             if (bot->IsInCombatWith(unit) || bot->InBattlefield())
                 return true;
-            if (!TofuTemperament::MayStartFight(bot, target))
+            if (!TofuTemperament::MayAttackNow(bot, target))
                 return false;
             if (TofuTemperament::Applies(bot))
                 return true;
@@ -152,7 +153,7 @@ bool PossibleTargetsValue::AcceptUnit(Unit* unit)
     {
         Player* owner = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
         if (owner && owner != bot && !bot->IsInCombatWith(unit) && !bot->IsInCombatWith(owner) &&
-            !(bot->duel && bot->duel->Opponent == owner) && !TofuTemperament::MayStartFight(bot, owner))
+            !(bot->duel && bot->duel->Opponent == owner) && !TofuTemperament::MayAttackNow(bot, owner))
             return false;
     }
 

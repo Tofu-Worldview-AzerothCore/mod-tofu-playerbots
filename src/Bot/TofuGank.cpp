@@ -27,6 +27,7 @@
 #include "Timer.h"
 #include "TofuAutonomousAlt.h"
 #include "TofuElites.h"
+#include "TofuRecovery.h"
 #include "TofuTemperament.h"
 
 namespace TofuAutonomousAlt
@@ -352,7 +353,8 @@ bool IsGankVictim(Player* ganker, Player* victim, bool sameMapOnly)
     }
 
     return !IsOnGankCooldown(victim->GetGUID().GetCounter()) && IsGankPrey(ganker, victim) &&
-           TofuTemperament::MayStartFight(ganker, victim);
+           (sameMapOnly ? TofuTemperament::MayAttackNow(ganker, victim)
+                        : TofuTemperament::MayStartFight(ganker, victim));
 }
 
 bool IsInGankZone(Player* ganker, Player* victim)

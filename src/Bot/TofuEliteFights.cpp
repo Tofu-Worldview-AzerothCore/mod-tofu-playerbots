@@ -22,6 +22,7 @@
 #include "TofuElites.h"
 #include "TofuModes.h"
 #include "TofuPopulation.h"
+#include "TofuRecovery.h"
 #include "TofuTemperament.h"
 #include "TravelMgr.h"
 
@@ -40,8 +41,6 @@ constexpr uint32 TICK_MS = 1000;
 constexpr uint32 HUNT_TICK_SECONDS = 10;
 constexpr float FIGHT_RANGE = 80.0f;       // enemies farther from a member are not in its fight
 constexpr float TOGETHER_RANGE = 60.0f;    // a gathered unit is this close to its first member
-constexpr float RALLY_HEALTH = 65.0f;      // bots eat below this
-constexpr float RALLY_MANA = 40.0f;
 constexpr uint32 RALLY_SECONDS = 240;      // the longest wait for the others
 constexpr uint32 FOE_SECONDS = 300;        // it goes back to an enemy this long after the last blow
 constexpr uint32 HEALER_SECONDS = 150;     // the longest a dead member waits for its healer
@@ -397,9 +396,7 @@ void UpdateHunt(uint32 lead, Fight& fight, std::vector<Player*> const& online, u
 
 bool IsFresh(Player* bot, Player* first)
 {
-    if (!bot->IsAlive() || bot->GetHealthPct() < RALLY_HEALTH)
-        return false;
-    if (bot->getPowerType() == POWER_MANA && bot->GetPowerPct(POWER_MANA) < RALLY_MANA)
+    if (!bot->IsAlive() || !TofuTemperament::IsRestored(bot))
         return false;
     return bot == first || (bot->GetMapId() == first->GetMapId() && bot->IsWithinDistInMap(first, TOGETHER_RANGE));
 }

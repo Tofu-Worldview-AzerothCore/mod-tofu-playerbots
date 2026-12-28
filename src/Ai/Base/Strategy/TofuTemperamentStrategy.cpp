@@ -10,6 +10,7 @@
 #include "GameGraveyard.h"
 #include "Playerbots.h"
 #include "TofuEliteFights.h"
+#include "TofuRecovery.h"
 #include "TofuTemperament.h"
 #include "Timer.h"
 #include "TravelMgr.h"
@@ -25,6 +26,9 @@ constexpr uint32 RUN_STEP_MS = 3500;
 constexpr float ENEMY_RANGE = 80.0f;
 constexpr float SHELTER_RANGE = 600.0f;  // a farther guard, flight master, or graveyard is no help
 constexpr float SHELTER_REACHED = 10.0f;
+constexpr float RECOVER_RANGE = 60.0f;               // bots attack enemy players from this far
+constexpr uint32 KEEP_AWAY_MS = 20 * IN_MILLISECONDS;  // the longest way away from them before it eats
+constexpr uint32 RECOVER_GAP_MS = 30 * IN_MILLISECONDS;  // a longer pause is a new recovery; a meal takes up to 20 s
 constexpr float ELITE_JOIN_HEALTH = 50.0f;    // an elite joins a fight of its unit from here
 constexpr float ELITE_ATTACK_RANGE = 40.0f;   // closer than this, with line of sight, the combat engine takes over
 constexpr float ELITE_CHASE_RANGE = 200.0f;
@@ -66,11 +70,14 @@ bool FindShelter(Player* bot, GuidVector const& npcs, float& x, float& y)
 void TofuTemperamentStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode("tofu run", {NextAction("tofu run", ACTION_RUN)}));
+    triggers.push_back(new TriggerNode("tofu recover", {NextAction("tofu recover", ACTION_RUN), NextAction("eat", ACTION_RUN - 0.1f), NextAction("drink", ACTION_RUN - 0.2f)}));
     triggers.push_back(new TriggerNode("tofu elite fight", {NextAction("tofu elite fight", ACTION_HIGH + 5)}));
     triggers.push_back(new TriggerNode("tofu greet", {NextAction("tofu greet", ACTION_RUN)}));
 }
 
 bool TofuRunTrigger::IsActive() { return TofuTemperament::UpdateRunning(bot); }
+
+bool TofuRecoverTrigger::IsActive() { return TofuTemperament::UpdateRecovery(bot); }
 
 bool TofuGreetTrigger::IsActive() { return !bot->IsInCombat() && TofuTemperament::Applies(bot); }
 
@@ -164,4 +171,31 @@ bool TofuRunAction::Execute(Event /*event*/)
 
     _stepUntil = now + RUN_STEP_MS;
     return true;
+}
+
+bool TofuRecoverAction::Execute(Event event)
+{
+    uint32 const now = getMSTime();
+    if (!_last || getMSTimeDiff(_last, now) > RECOVER_GAP_MS)
+        _keepAwayUntil = now + KEEP_AWAY_MS;
+    _last = now;
+
+    if (Pet* pet = bot->GetPet(); pet && pet->GetVictim())
+        botAI->PetFollow();
+    if (botAI->GetState() == BOT_STATE_COMBAT)
+        return botAI->DoSpecificAction("drop target", Event(), true);  // to the other engine
+
+    if (now < _keepAwayUntil)
+    {
+        Player* enemy = TofuTemperament::NearestEnemy(bot, RECOVER_RANGE);
+        if (enemy && bot->IsWithinLOSInMap(enemy) && TofuRunAction::Execute(event))
+            return true;
+    }
+
+    // Nobody eats on a mount or in an animal's form.
+    if (bot->IsMounted())
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+    if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE)
+        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    return false;
 }
