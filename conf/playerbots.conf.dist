@@ -1357,6 +1357,16 @@ Playerbots.TofuGearTiers.RegearOnLogin = 0
 #           Oracle Talisman of Ablution test/on-use row (44870), Totem of the Earthen Ring (46978)
 Playerbots.UnobtainableItems = 12468,44869,44870,46978
 
+# Tofu: test and unobtainable gear. Bots are only given weapons and armor that have a source in the world data. Dev items (no source, and hidden, deprecated, or named like a test item) cannot be worn, except by a GM in GM mode. Read at startup only.
+# Remove: 1 deletes dev items from every character that logs in, bots and players, and tells the player; a copy is kept for .item restore, except for random bots
+# Tradable: 0 leaves players and their own bots the dev items that do not bind on pickup, because the auction house bot sells some of them; 1 blocks and removes those too. Random bots always lose them
+# DevItems: item IDs that always count as dev items
+# Allow: item IDs that never do, and that bots may be given
+Playerbots.TofuItems.Remove = 1
+Playerbots.TofuItems.Tradable = 0
+Playerbots.TofuItems.DevItems = "49686"
+Playerbots.TofuItems.Allow = ""
+
 # Randombots check player's gearscore level and deny the group invitation if it's too low
 # Default: 0 (disabled)
 Playerbots.GearScoreCheck = 0

@@ -7,6 +7,7 @@
 #include "PlayerbotMgr.h"
 #include "TofuBotChannel.h"
 #include "TofuFamily.h"
+#include "TofuItemRules.h"
 #include "PlayerbotsDatabase.h"
 #include "BroadcastHelper.h"
 #include "ChannelMgr.h"
@@ -666,6 +667,8 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     {
         bot->RemovePlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
     }
+
+    TofuItemRules::RemoveDevItems(bot);  // Tofu
 
     bot->SaveToDB(false, false);
     bool addClassBot = sRandomPlayerbotMgr.IsAccountType(accountId, 2);

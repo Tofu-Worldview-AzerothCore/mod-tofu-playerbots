@@ -31,6 +31,7 @@
 #include "SessionScript.h"
 #include "TofuAutonomousAlt.h"
 #include "TofuEliteFights.h"
+#include "TofuItemRules.h"
 #include "TofuPopulation.h"
 #include "TofuSeek.h"
 #include "TofuTemperament.h"
@@ -148,7 +149,8 @@ public:
         PLAYERHOOK_ON_BEFORE_TELEPORT,
         PLAYERHOOK_ON_PVP_KILL,
         PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE,
-        PLAYERHOOK_ON_PLAYER_JUST_DIED
+        PLAYERHOOK_ON_PLAYER_JUST_DIED,
+        PLAYERHOOK_CAN_EQUIP_ITEM
     }) {}
 
     void OnPlayerLogin(Player* player) override
@@ -176,7 +178,15 @@ public:
                 ChatHandler(player->GetSession()).SendSysMessage(
                     "|cff00ff00Playerbots:|r The server is configured with " + maxAllowedBotCount + " bots.");
             }
+
+            TofuItemRules::RemoveDevItems(player);  // Tofu: bots are done in PlayerbotHolder::OnBotLogin
         }
+    }
+
+    // Tofu: nobody puts on a dev item. While a character loads it may, or the core would mail it back to its owner.
+    bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& /*dest*/, Item* item, bool /*swap*/, bool notLoading) override
+    {
+        return !notLoading || TofuItemRules::MayEquip(player, item);
     }
 
     void OnPlayerBeforeLogout(Player* player) override

@@ -9,6 +9,7 @@
 #include "DBCStores.h"
 #include "ItemTemplate.h"
 #include "Playerbots.h"
+#include "TofuItemRules.h"
 
 std::unordered_set<uint32> RandomItemMgr::itemCache;
 
@@ -108,6 +109,8 @@ void RandomItemMgr::Init()
     //       before processing.
     if (m_initialized.exchange(true))
         return;
+
+    TofuItemRules::Load();  // Tofu: before the caches, which ask it
 
     BuildCacheItemInfo();
     // if (!LoadCacheEquip())
@@ -1373,6 +1376,10 @@ bool RandomItemMgr::IsInternalItem(ItemTemplate const* proto)
     if (proto->HasFlag(ITEM_FLAG_DEPRECATED))
         return true;
 
+    // Tofu: stock items the client data hides, with no source in the game
+    if (TofuItemRules::IsDevItem(proto))
+        return true;
+
     char const* name = proto->Name1.c_str();
     return strstr(name, "NPC ")        ||  // 4859
            strstr(name, "Monster ")    ||  // 574
@@ -1431,6 +1438,10 @@ bool RandomItemMgr::IsValidItem(ItemTemplate const* proto)
 
     // check test/internal items
     if (IsInternalItem(proto))
+        return false;
+
+    // Tofu: gear nobody can get
+    if (!TofuItemRules::Obtainable(proto))
         return false;
 
     // skip items flagged as unobtainable
