@@ -8,6 +8,7 @@
 
 #include "CharacterCache.h"
 #include "Config.h"
+#include "Formations.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "Log.h"
@@ -33,6 +34,7 @@ namespace TofuElites
 namespace
 {
 constexpr float REGROUP_DISTANCE = 150.0f;  // farther behind, a member is teleported to its leader
+constexpr char const* UNIT_FORMATION = "arrow";
 constexpr char const* JOB_NAMES[] = {"free spec", "healer", "melee", "ranged"};
 constexpr char const* SIZE_NAMES[] = {"none", "solo", "duo", "trio"};
 
@@ -117,6 +119,13 @@ void SetStrategies(PlayerbotAI* botAI, std::initializer_list<char const*> on, st
     for (char const* name : on)
         if (!botAI->HasStrategy(name, BOT_STATE_NON_COMBAT))
             botAI->ChangeStrategy(std::string("+") + name, BOT_STATE_NON_COMBAT);
+}
+
+void SetFormation(PlayerbotAI* botAI, char const* name)
+{
+    auto* value = static_cast<FormationValue*>(botAI->GetAiObjectContext()->GetValue<Formation*>("formation"));
+    if (value->Get()->getName() != name)
+        value->Load(name);
 }
 
 // The unit's group with everyone who is ready, or nullptr.
@@ -206,6 +215,7 @@ void UpdateUnit(std::vector<uint32> const& members)
         if (botAI->GetMaster() != leader)
             botAI->SetMaster(leader);
         SetStrategies(botAI, {"follow"}, {"grind", "new rpg", "stay", "bg", "lfg"});
+        SetFormation(botAI, UNIT_FORMATION);
 
         bool const inReach = bot->GetMapId() == leader->GetMapId() && bot->IsWithinDistInMap(leader, REGROUP_DISTANCE);
         if (!inReach && bot->IsAlive() && !bot->IsInCombat() && !bot->IsInFlight() && leader->IsAlive() &&
