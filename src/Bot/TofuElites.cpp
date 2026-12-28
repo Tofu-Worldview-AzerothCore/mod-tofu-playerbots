@@ -192,6 +192,8 @@ void UpdateUnit(std::vector<uint32> const& members)
     Player* leader = ready.front();
     if (group->GetLeaderGUID() != leader->GetGUID())
         group->ChangeLeader(leader->GetGUID());
+    // It may have followed another member that logged in before it.
+    GET_PLAYERBOT_AI(leader)->SetMaster(nullptr);
     if (!TofuAutonomousAlt::IsHunting(leader))  // a hunt has its own (TofuEliteFights)
         SetStrategies(GET_PLAYERBOT_AI(leader), {"grind", "new rpg"}, {"follow", "bg", "lfg"});
 
