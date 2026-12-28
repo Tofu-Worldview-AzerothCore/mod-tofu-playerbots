@@ -20,10 +20,16 @@ class Player;
 
 namespace TofuBotItems
 {
-// Sell marks: the player marked this very stack for sale. The multibox sale sells it whatever its usage, and the guild bank deposit leaves it in the bags. With no check set, nothing is marked. Set once at startup.
-using SellMarkCheck = std::function<bool(Player* bot, Item* item)>;
-void SetSellMarkCheck(SellMarkCheck check);
-bool IsMarkedToSell(Player* bot, Item* item);
+// What the player marked this very stack for; a stack has one mark at most. Sell: the multibox sale sells it whatever its usage. Deposit: the guild bank deposit takes it whatever its usage. Trade: it waits in the bags until the player gets it. A sale or deposit leaves stacks with another mark alone. With no check set, nothing is marked. Set once at startup.
+enum class Mark : uint8
+{
+    Sell,
+    Trade,
+    Deposit
+};
+using MarkCheck = std::function<bool(Player* bot, Item* item, Mark mark)>;
+void SetMarkCheck(MarkCheck check);
+bool IsMarked(Player* bot, Item* item, Mark mark);
 
 // While one of these lives, the bot is putting on an item its player chose by hand, so rules about what bots put on by themselves (unbound bind on equip gear stays in the bags) do not apply. Same thread only.
 class OrderedEquip

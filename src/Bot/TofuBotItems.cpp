@@ -12,14 +12,14 @@ namespace TofuBotItems
 {
 namespace
 {
-SellMarkCheck g_SellMarkCheck;
+MarkCheck g_MarkCheck;
 EquipOrder g_EquipOrder;
 thread_local Player const* t_OrderedBot = nullptr;
 }  // namespace
 
-void SetSellMarkCheck(SellMarkCheck check) { g_SellMarkCheck = std::move(check); }
+void SetMarkCheck(MarkCheck check) { g_MarkCheck = std::move(check); }
 
-bool IsMarkedToSell(Player* bot, Item* item) { return g_SellMarkCheck && bot && item && g_SellMarkCheck(bot, item); }
+bool IsMarked(Player* bot, Item* item, Mark mark) { return g_MarkCheck && bot && item && g_MarkCheck(bot, item, mark); }
 
 OrderedEquip::OrderedEquip(Player const* bot) : previous(t_OrderedBot) { t_OrderedBot = bot; }
 
