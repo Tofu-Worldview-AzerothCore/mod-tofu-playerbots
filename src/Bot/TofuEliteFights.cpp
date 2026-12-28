@@ -6,6 +6,13 @@
 
 #include "TofuEliteFights.h"
 
+#include <algorithm>
+#include <limits>
+#include <map>
+#include <shared_mutex>
+#include <unordered_map>
+#include <unordered_set>
+
 #include "Corpse.h"
 #include "DBCStores.h"
 #include "GameTime.h"
@@ -19,19 +26,13 @@
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
 #include "TofuAutonomousAlt.h"
+#include "TofuEliteJudgement.h"
 #include "TofuElites.h"
 #include "TofuModes.h"
 #include "TofuPopulation.h"
 #include "TofuRecovery.h"
 #include "TofuTemperament.h"
 #include "TravelMgr.h"
-
-#include <algorithm>
-#include <limits>
-#include <map>
-#include <shared_mutex>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace TofuElites
 {
@@ -42,6 +43,25 @@ constexpr uint32 HUNT_TICK_SECONDS = 10;
 constexpr float FIGHT_RANGE = 80.0f;       // enemies farther from a member are not in its fight
 constexpr float TOGETHER_RANGE = 60.0f;    // a gathered unit is this close to its first member
 constexpr uint32 RALLY_SECONDS = 240;      // the longest wait for the others
+constexpr uint32 REBUFF_SECONDS = 8;       // for buffs, once everyone is restored
+constexpr float REBUFFED_HEALTH = 75.0f;   // buffs cost mana, so the unit need not stay at full while it waits
+constexpr float REBUFFED_MANA = 50.0f;
+constexpr float ODDS_RANGE = 60.0f;  // whoever is this close to a fighter counts
+constexpr float FOE_RANGE = 40.0f;   // no target farther than this from a member that fights
+constexpr float LOW_HEALTH = 30.0f;  // below this a member leaves a fight that is not going well
+constexpr float LOW_MANA = 30.0f;
+constexpr float LAST_HEALTH = 15.0f;    // and below this any fight, unless it can finish its enemy first
+constexpr float REJOIN_HEALTH = 50.0f;  // from here it goes back to a mate that still fights
+constexpr float REJOIN_MANA = 50.0f;
+constexpr float REJOIN_ODDS = 0.05f;    // over the odds at which the unit leaves
+constexpr uint32 BAD_SECONDS = 2;       // odds below the limit for this long end the fight
+constexpr uint32 FOE_HOLD_SECONDS = 4;  // the least time on one target
+constexpr uint32 LOOK_MS = 2000;        // how long the odds of a fight that is not on are kept
+constexpr float COURSE_WEIGHT = 0.25f;  // of the last second in the running mean of the losses
+constexpr float SHADOW_RANGE = 200.0f;
+constexpr float SHADOW_TOO_CLOSE = 75.0f;
+constexpr uint32 SHADOW_SECONDS = 180;     // the longest wait for better odds against the victim of a hunt
+constexpr uint32 DECLINE_SECONDS = 1800;   // then it does not hunt that one again for this long
 constexpr uint32 FOE_SECONDS = 300;        // it goes back to an enemy this long after the last blow
 constexpr uint32 HEALER_SECONDS = 150;     // the longest a dead member waits for its healer
 constexpr uint32 REVIVE_SECONDS = 480;     // later the random-bot manager revives it as any other bot
@@ -58,6 +78,9 @@ struct Mate
     uint32 ghostSince = 0;
     uint32 ghostWay = 0;     // seconds
     std::map<uint32, uint32> deathsTo;  // killer -> count this session
+    bool leaving = false;               // out of the fight, until it is fit for it again
+    bool away = false;                  // it got out of combat while leaving
+    bool fighting = false;              // with players, and not leaving
 };
 
 struct Fight
@@ -68,6 +91,8 @@ struct Fight
     bool healerAlive = false;
     bool lost = false;
     std::unordered_set<uint32> doneWith;  // characters it leaves alone for the session
+    bool retreat = false;                 // the odds are bad: everyone leaves the fight
+    float odds = 1.0f;                    // of the fight that is on
 
     // World thread only.
     std::map<uint32, uint32> kills;  // victim -> count this session
@@ -78,6 +103,14 @@ struct Fight
     uint32 hunter = 0;  // the leader that carries the hunt's strategies
     bool left = false;  // lost, and already sent to another zone
     std::unordered_set<uint32> unreachable;
+    bool allAlive = true;
+    uint32 restoredSince = 0;
+    uint32 foeSince = 0;
+    uint32 badSeconds = 0;
+    uint32 shadowSeconds = 0;
+    std::unordered_map<uint32, uint32> declined;  // victim -> unix time until which it is not hunted
+    std::unordered_map<uint32, float> health;     // fighter of either side -> health at the last tick
+    Course course;
 };
 
 struct Kill
@@ -86,11 +119,18 @@ struct Kill
     uint32 killed = 0;
 };
 
+struct Look
+{
+    uint32 at = 0;  // getMSTime()
+    float odds = 0.0f;
+};
+
 // Mates, and what a Fight shows to map threads, are written under the lock; the world thread reads its own writes without.
 std::shared_mutex g_Mutex;
 std::unordered_map<uint32, Mate> g_Mates;    // elite -> its death
 std::unordered_map<uint32, Fight> g_Fights;  // first member of the unit -> fight
 std::vector<Kill> g_NewKills;
+std::unordered_map<uint64, Look> g_Looks;  // first member of the unit and target -> odds, for fights that are not on
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 uint32 Low(Player const* player) { return player->GetGUID().GetCounter(); }
@@ -192,8 +232,318 @@ void AddEnemies(Player* bot, std::vector<Player*>& enemies)
     {
         Unit* other = ref->GetOther(bot);
         Player* enemy = other ? other->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (bot->duel && bot->duel->Opponent == enemy)
+            continue;
         if (enemy && enemy != bot && enemy->IsInWorld() && enemy->IsAlive() && bot->IsWithinDistInMap(enemy, FIGHT_RANGE))
-            enemies.push_back(enemy);
+            if (std::find(enemies.begin(), enemies.end(), enemy) == enemies.end())
+                enemies.push_back(enemy);
+    }
+}
+
+bool LivesByMana(Player* player) { return PlayerbotAI::IsCaster(player) || PlayerbotAI::IsHeal(player); }
+
+float ManaPct(Player* player) { return LivesByMana(player) ? player->GetPowerPct(POWER_MANA) : 100.0f; }
+
+bool CanRejoin(Player* bot) { return bot->GetHealthPct() >= REJOIN_HEALTH && ManaPct(bot) >= REJOIN_MANA; }
+
+void AddPlayer(Side& side, Player* player)
+{
+    Fighter fighter;
+    fighter.level = player->GetLevel();
+    fighter.health = static_cast<float>(player->GetHealth());
+    fighter.gearScore = static_cast<float>(PlayerbotAI::GetMixedGearScore(player, false, false));
+    fighter.manaPct = ManaPct(player);
+    fighter.healer = PlayerbotAI::IsHeal(player);
+    fighter.tank = PlayerbotAI::IsTank(player);
+    fighter.fightsMonsters = player->GetCombatManager().HasPvECombat();
+    Add(side, fighter);
+}
+
+Side SideOf(std::vector<Player*> const& players)
+{
+    Side side;
+    for (Player* player : players)
+        AddPlayer(side, player);
+    return side;
+}
+
+// `enemies`, and who would join them: their groups, and flagged characters of their faction that a human plays. All of
+// them are on the bot's map.
+std::vector<Player*> WithHelpers(Player* bot, std::vector<Player*> const& enemies)
+{
+    std::vector<Player*> all = enemies;
+    for (auto const& ref : bot->GetMap()->GetPlayers())
+    {
+        Player* other = ref.GetSource();
+        if (!other || !other->IsInWorld() || !other->IsAlive() || other->IsGameMaster() || other->IsInFlight() ||
+            UnitOf(Low(other)) == UnitOf(Low(bot)) || std::find(enemies.begin(), enemies.end(), other) != enemies.end())
+            continue;
+
+        for (Player* enemy : enemies)
+        {
+            bool const sameGroup = enemy->GetGroup() && enemy->GetGroup() == other->GetGroup();
+            bool const helps = other->GetTeamId() == enemy->GetTeamId() && other->IsPvP() && IsPlayedByHuman(other) &&
+                               other->GetTeamId() != bot->GetTeamId();
+            if ((sameGroup || helps) && enemy->IsWithinDist(other, ODDS_RANGE))
+            {
+                all.push_back(other);
+                break;
+            }
+        }
+    }
+    return all;
+}
+
+// The unit's living members that are close to the bot, itself included.
+std::vector<Player*> MatesNear(Player* bot)
+{
+    std::vector<Player*> mates = {bot};
+    if (Group* group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* mate = ref->GetSource();
+            if (mate && mate != bot && mate->GetMap() == bot->GetMap() && mate->IsAlive() &&
+                UnitOf(Low(mate)) == UnitOf(Low(bot)) && bot->IsWithinDist(mate, ODDS_RANGE))
+                mates.push_back(mate);
+        }
+    return mates;
+}
+
+Caution CautionOfUnit(uint32 guid)
+{
+    Traits traits;
+    if (!GetTraits(guid, traits))
+        return Caution();
+    return CautionOf(traits.aggressive, static_cast<uint32>(traits.tenacity), traits.appetite);
+}
+
+// The odds against a target the unit does not fight yet, kept for LOOK_MS.
+float OddsAgainst(Player* bot, Player* target)
+{
+    if (!target->IsInWorld() || target->GetMap() != bot->GetMap())
+        return 0.0f;
+
+    uint32 const now = getMSTime();
+    uint64 const key = (uint64(LeadOf(Low(bot))) << 32) | Low(target);
+    {
+        std::shared_lock lock(g_Mutex);
+        auto const it = g_Looks.find(key);
+        if (it != g_Looks.end() && getMSTimeDiff(it->second.at, now) < LOOK_MS)
+            return it->second.odds;
+    }
+
+    float const odds = Odds(SideOf(MatesNear(bot)), SideOf(WithHelpers(bot, {target})));
+    std::unique_lock lock(g_Mutex);
+    g_Looks[key] = {now, odds};
+    return odds;
+}
+
+// The share of its health at the last tick that a side has lost since. Who was not there then does not count.
+float LossOf(std::vector<Player*> const& players, std::unordered_map<uint32, float> const& before)
+{
+    float had = 0.0f;
+    float has = 0.0f;
+    for (Player* player : players)
+        if (auto const it = before.find(Low(player)); it != before.end())
+        {
+            had += it->second;
+            has += static_cast<float>(player->GetHealth());
+        }
+    return had > 0.0f ? (had - has) / had : 0.0f;
+}
+
+void Watch(Fight& fight, std::vector<Player*> const& own, std::vector<Player*> const& enemies)
+{
+    Course& course = fight.course;
+    if (!fight.health.empty())
+    {
+        course.ownLoss += COURSE_WEIGHT * (LossOf(own, fight.health) - course.ownLoss);
+        course.enemyLoss += COURSE_WEIGHT * (LossOf(enemies, fight.health) - course.enemyLoss);
+        course.seconds += 1.0f;
+    }
+    fight.health.clear();
+    for (std::vector<Player*> const* side : {&own, &enemies})
+        for (Player* player : *side)
+            fight.health[Low(player)] = static_cast<float>(player->GetHealth());
+}
+
+// The enemy that costs the least to kill for the members that fight. Nobody the unit may not attack, and nobody far
+// away.
+Player* PickFoe(std::vector<Player*> const& fighters, std::vector<Player*> const& attackers,
+                std::vector<Player*> const& enemies, float damage, ObjectGuid present)
+{
+    Player* best = nullptr;
+    float bestCost = 0.0f;
+    for (Player* enemy : enemies)
+    {
+        bool const attacks = std::find(attackers.begin(), attackers.end(), enemy) != attackers.end();
+        float distance = FOE_RANGE;
+        bool valid = false;
+        for (Player* bot : fighters)
+            if (bot->IsWithinDist(enemy, distance) && bot->IsValidAttackTarget(enemy) && bot->IsWithinLOSInMap(enemy) &&
+                (attacks || (enemy->IsPvP() && TofuTemperament::IsPrey(bot, enemy))))
+            {
+                distance = bot->GetDistance(enemy);
+                valid = true;
+            }
+        if (!valid)
+            continue;
+
+        float const cost = TargetCost(static_cast<float>(enemy->GetHealth()), damage, distance,
+                                      PlayerbotAI::IsHeal(enemy), enemy->GetGUID() == present);
+        if (!best || cost < bestCost)
+        {
+            best = enemy;
+            bestCost = cost;
+        }
+    }
+    return best;
+}
+
+bool CanFinishFoe(Player* bot, Player* foe, float enemyDamage)
+{
+    if (!foe || !bot->IsWithinLOSInMap(foe))
+        return false;
+    bool const inReach = PlayerbotAI::IsRanged(bot) ? bot->IsWithinDist(foe, 30.0f) : bot->IsWithinMeleeRange(foe);
+    Side own;
+    AddPlayer(own, bot);
+    return inReach && CanFinish(own.health, enemyDamage, static_cast<float>(foe->GetHealth()), own.damage);
+}
+
+// A fight with players that is on: its odds, the target, and who leaves it. `fight` keeps what only the world thread
+// reads; the rest is written under the lock here.
+void Judge(uint32 lead, Fight& fight, std::vector<Player*> const& online, std::vector<Player*> const& attackers,
+           uint32 now)
+{
+    std::vector<Player*> own;       // in the fight, or close to someone who is
+    std::vector<Player*> fighters;  // in it now
+    std::unordered_map<uint32, Mate> mates;
+    {
+        std::shared_lock lock(g_Mutex);
+        for (Player* bot : online)
+            mates[Low(bot)] = g_Mates[Low(bot)];
+    }
+
+    Player* first = nullptr;
+    for (Player* bot : online)
+    {
+        std::vector<Player*> enemies;
+        if (bot->IsAlive())
+            AddEnemies(bot, enemies);
+        Mate& mate = mates[Low(bot)];
+        mate.fighting = !enemies.empty() && !mate.leaving;
+        if (enemies.empty())
+            continue;
+        if (!first)
+            first = bot;
+        if (mate.fighting)
+            fighters.push_back(bot);
+    }
+    if (!first)
+        return;
+
+    for (Player* bot : online)
+        if (bot->IsAlive() && bot->GetMap() == first->GetMap() && bot->IsWithinDist(first, ODDS_RANGE))
+            own.push_back(bot);
+
+    std::vector<Player*> present;
+    for (Player* enemy : attackers)
+        if (enemy->GetMap() == first->GetMap())
+            present.push_back(enemy);
+    std::vector<Player*> const enemies = WithHelpers(first, present);
+    Side const ownSide = SideOf(own);
+    Side const enemySide = SideOf(enemies);
+    bool const isNew = fight.health.empty();
+    Watch(fight, own, enemies);
+    float const odds = Odds(ownSide, enemySide, &fight.course);
+    Caution const caution = CautionOfUnit(lead);
+
+    Player* foe = fight.foe ? ObjectAccessor::FindConnectedPlayer(fight.foe) : nullptr;
+    if (foe && (!foe->IsAlive() || std::find(enemies.begin(), enemies.end(), foe) == enemies.end()))
+        foe = nullptr;
+    if (!foe || now >= fight.foeSince + FOE_HOLD_SECONDS)
+        if (Player* best =
+                PickFoe(fighters, attackers, enemies, ownSide.damage, foe ? foe->GetGUID() : ObjectGuid::Empty);
+            best && best != foe)
+        {
+            foe = best;
+            fight.foeSince = now;
+        }
+    if (!foe)
+        foe = attackers.front();
+
+    fight.badSeconds = odds < caution.leave ? fight.badSeconds + 1 : 0;
+    bool const retreat = fight.retreat || fight.badSeconds >= BAD_SECONDS;
+    bool const mateFights =
+        std::any_of(fighters.begin(), fighters.end(), [&](Player* bot) { return !mates[Low(bot)].leaving; });
+    uint32 const percent = static_cast<uint32>(odds * 100.0f);
+    if (isNew)
+        LOG_INFO("playerbots", "TofuElites: {} fights {}, odds {}% ({} against {}).", first->GetName(), foe->GetName(),
+                 percent, ownSide.count, enemySide.count);
+    if (retreat && !fight.retreat)
+        LOG_INFO("playerbots", "TofuElites: the unit of {} leaves the fight with {}, odds {}% ({} against {}).",
+                 first->GetName(), foe->GetName(), percent, ownSide.count, enemySide.count);
+
+    for (Player* bot : online)
+    {
+        Mate& mate = mates[Low(bot)];
+        if (!bot->IsAlive())
+            continue;
+
+        bool const inCombat = bot->GetCombatManager().HasPvPCombat();
+        if (!mate.leaving)
+        {
+            bool const low = bot->GetHealthPct() < LOW_HEALTH || ManaPct(bot) < LOW_MANA;
+            bool const leaves =
+                retreat || (low && odds < caution.attack) || (inCombat && bot->GetHealthPct() < LAST_HEALTH);
+            if (!leaves || CanFinishFoe(bot, foe, enemySide.damage))
+                continue;
+            mate.leaving = true;
+            mate.away = !inCombat;
+            if (!retreat)
+                LOG_INFO("playerbots", "TofuElites: {} leaves the fight with {} at {}% health, odds {}%.",
+                         bot->GetName(), foe->GetName(), static_cast<uint32>(bot->GetHealthPct()), percent);
+            continue;
+        }
+
+        // Back to a mate, or caught by an enemy it can beat after it had got away.
+        bool const good = !retreat && odds >= caution.leave + REJOIN_ODDS;
+        if (good && ((mateFights && CanRejoin(bot)) || (mate.away && inCombat && odds >= caution.attack)))
+            mate.leaving = false;
+        else
+            mate.away = !inCombat;
+    }
+
+    std::unique_lock lock(g_Mutex);
+    fight.odds = odds;
+    fight.retreat = retreat;
+    fight.foe = foe->GetGUID();
+    for (Player* bot : online)
+    {
+        Mate const& judged = mates[Low(bot)];
+        Mate& mate = g_Mates[Low(bot)];
+        mate.leaving = judged.leaving;
+        mate.away = judged.away;
+        mate.fighting = judged.fighting && !judged.leaving;
+    }
+}
+
+// No fight with players is on: whoever left one is fit again once it is restored.
+void EndJudging(Fight& fight, std::vector<Player*> const& online)
+{
+    fight.health.clear();
+    fight.course = Course();
+    fight.badSeconds = 0;
+
+    std::unique_lock lock(g_Mutex);
+    fight.retreat = false;
+    for (Player* bot : online)
+    {
+        Mate& mate = g_Mates[Low(bot)];
+        mate.fighting = false;
+        mate.away = mate.leaving;
+        if (mate.leaving && (!bot->IsAlive() || TofuTemperament::IsRestored(bot)))
+            mate.leaving = false;
     }
 }
 
@@ -280,7 +630,9 @@ bool ClaimVictim(Fight& fight, Player* leader, std::vector<Player*> const& onlin
     std::erase_if(victims,
                   [&](Player* victim)
                   {
+                      auto const declined = fight.declined.find(Low(victim));
                       return fight.unreachable.contains(Low(victim)) ||
+                             (declined != fight.declined.end() && Now() < declined->second) ||
                              !TofuAutonomousAlt::IsGankVictim(leader, victim, false) ||
                              TofuAutonomousAlt::IsGankTargetTaken(leader, victim);
                   });
@@ -363,6 +715,7 @@ void UpdateHunt(uint32 lead, Fight& fight, std::vector<Player*> const& online, u
         }
         fight.hunting = true;
         fight.hunter = Low(leader);
+        fight.shadowSeconds = 0;
         TofuAutonomousAlt::SetHunting(lead, true);
         TofuModes::OnHuntStarted(Low(leader));
     }
@@ -374,6 +727,26 @@ void UpdateHunt(uint32 lead, Fight& fight, std::vector<Player*> const& online, u
             return EndHunt(lead, fight, "it lost");
         if (claim.victim && fight.doneWith.contains(claim.victim.GetCounter()))
             return EndHunt(lead, fight, "it has had enough of its target");
+
+        // The odds are bad: it stays in the distance for a while and waits for a better moment.
+        if (victim && fight.rallied && ready && leader->GetMap() == victim->GetMap() &&
+            leader->IsWithinDist(victim, SHADOW_RANGE) && TofuAutonomousAlt::IsGankVictim(leader, victim, false) &&
+            OddsAgainst(leader, victim) < CautionOfUnit(lead).attack)
+        {
+            if (!fight.shadowSeconds)
+                LOG_INFO("playerbots", "TofuElites: {} shadows {}, odds {}%.", leader->GetName(), victim->GetName(),
+                         static_cast<uint32>(OddsAgainst(leader, victim) * 100.0f));
+            fight.shadowSeconds += HUNT_TICK_SECONDS;
+            if (fight.shadowSeconds >= SHADOW_SECONDS)
+            {
+                fight.shadowSeconds = 0;
+                fight.declined[Low(victim)] = now + DECLINE_SECONDS;
+                TofuAutonomousAlt::ReleaseGankTarget(lead);
+                if (!ClaimVictim(fight, leader, online))
+                    return EndHunt(lead, fight, "the odds stayed bad");
+                return;
+            }
+        }
 
         if (!victim || !TofuAutonomousAlt::IsGankPrey(leader, victim))
         {
@@ -394,10 +767,8 @@ void UpdateHunt(uint32 lead, Fight& fight, std::vector<Player*> const& online, u
     sRandomPlayerbotMgr.TofuPostponeRandomizeAndTeleport(Low(leader), HUNT_TICK_SECONDS * 3 + MINUTE);
 }
 
-bool IsFresh(Player* bot, Player* first)
+bool IsTogether(Player* bot, Player* first)
 {
-    if (!bot->IsAlive() || !TofuTemperament::IsRestored(bot))
-        return false;
     return bot == first || (bot->GetMapId() == first->GetMapId() && bot->IsWithinDistInMap(first, TOGETHER_RANGE));
 }
 
@@ -475,11 +846,14 @@ void UpdateUnit(std::vector<uint32> const& members, uint32 now, bool huntTick)
     // One enemy at a time for everyone; the last one stays the target for a while after the fight.
     if (!enemies.empty())
     {
-        if (std::none_of(enemies.begin(), enemies.end(), [&](Player* enemy) { return enemy->GetGUID() == foe; }))
-            foe = enemies.front()->GetGUID();
+        Judge(lead, fight, online, enemies, now);
+        foe = fight.foe;
         fight.foeSeen = now;
+        fight.shadowSeconds = 0;
     }
-    else if (foe)
+    else
+        EndJudging(fight, online);
+    if (enemies.empty() && foe)
     {
         Player* enemy = ObjectAccessor::FindConnectedPlayer(foe);
         if (lost || !enemy || now >= fight.foeSeen + FOE_SECONDS || fight.doneWith.contains(foe.GetCounter()) ||
@@ -487,18 +861,37 @@ void UpdateUnit(std::vector<uint32> const& members, uint32 now, bool huntTick)
             foe.Clear();
     }
 
-    // After a fight the unit gathers and heals.
+    // After a fight or a death the unit gathers, heals to full, and buffs itself. It goes on without a member that does
+    // not come back in time.
     Player* first = online.front();
-    bool const fresh = std::all_of(online.begin(), online.end(), [first](Player* bot) { return IsFresh(bot, first); });
-    if (fresh)
-        rallied = true;
-    else if (!enemies.empty() || !allAlive)
+    if (!enemies.empty() || (fight.allAlive && !allAlive))
     {
         rallied = false;
         fight.rallySince = now;
+        fight.restoredSince = 0;
     }
-    else if (!rallied && now >= fight.rallySince + RALLY_SECONDS)
-        rallied = true;
+    else if (!rallied)
+    {
+        bool const together = allAlive && std::all_of(online.begin(), online.end(),
+                                                      [first](Player* bot) { return IsTogether(bot, first); });
+        bool const restored =
+            std::all_of(online.begin(), online.end(),
+                        [&fight](Player* bot)
+                        {
+                            if (!bot->IsAlive())
+                                return true;
+                            if (!fight.restoredSince)
+                                return TofuTemperament::IsRestored(bot);
+                            return bot->GetHealthPct() >= REBUFFED_HEALTH && ManaPct(bot) >= REBUFFED_MANA;
+                        });
+        if (!restored || (!together && now < fight.rallySince + RALLY_SECONDS))
+            fight.restoredSince = 0;
+        else if (!fight.restoredSince)
+            fight.restoredSince = now;
+        else if (now >= fight.restoredSince + REBUFF_SECONDS)
+            rallied = true;
+    }
+    fight.allAlive = allAlive;
 
     // Lost: when nobody fights any more, everyone goes to another zone, the dead revived.
     if (lost && !fight.left && enemies.empty())
@@ -566,6 +959,13 @@ void UpdateFights(uint32 diff)
     uint32 const now = Now();
     for (auto const& [unit, members] : Units())
         UpdateUnit(members, now, huntTick);
+
+    if (seconds % MINUTE == 0)
+    {
+        uint32 const nowMs = getMSTime();
+        std::unique_lock lock(g_Mutex);
+        std::erase_if(g_Looks, [nowMs](auto const& look) { return getMSTimeDiff(look.second.at, nowMs) >= LOOK_MS; });
+    }
 }
 
 void RecordKill(uint32 killer, uint32 killed)
@@ -631,6 +1031,61 @@ bool IsRallied(Player* bot)
     std::shared_lock lock(g_Mutex);
     auto const it = g_Fights.find(lead);
     return it == g_Fights.end() || it->second.rallied;
+}
+
+bool IsLeaving(Player* bot)
+{
+    if (!bot || !IsElite(Low(bot)))
+        return false;
+
+    std::shared_lock lock(g_Mutex);
+    auto const mate = g_Mates.find(Low(bot));
+    return mate != g_Mates.end() && mate->second.leaving;
+}
+
+bool IsFitForMate(Player* bot)
+{
+    if (!bot || !IsElite(Low(bot)) || !CanRejoin(bot))
+        return false;
+
+    std::vector<Player*> const mates = MatesNear(bot);
+    std::shared_lock lock(g_Mutex);
+    auto const fight = g_Fights.find(LeadOf(Low(bot)));
+    if (fight == g_Fights.end() || fight->second.retreat)
+        return false;
+    return std::any_of(mates.begin(), mates.end(),
+                       [bot](Player* mate)
+                       {
+                           auto const it = g_Mates.find(Low(mate));
+                           return mate != bot && it != g_Mates.end() && it->second.fighting;
+                       });
+}
+
+bool MayEngage(Player* bot, Player* target)
+{
+    if (!bot || !target || !IsElite(Low(bot)) || !TofuTemperament::Enabled())
+        return true;
+
+    Caution const caution = CautionOfUnit(Low(bot));
+    if (IsFitForMate(bot))
+    {
+        std::shared_lock lock(g_Mutex);
+        auto const fight = g_Fights.find(LeadOf(Low(bot)));
+        return fight != g_Fights.end() && fight->second.odds >= caution.leave + REJOIN_ODDS;
+    }
+
+    return !IsLeaving(bot) && IsRallied(bot) && OddsAgainst(bot, target) >= caution.attack;
+}
+
+bool KeepsDistance(Player* bot)
+{
+    if (!bot || !IsElite(Low(bot)) || !TofuAutonomousAlt::IsHunting(bot))
+        return false;
+
+    ObjectGuid const claimed = TofuAutonomousAlt::GetGankClaim(Low(bot)).victim;
+    Player* victim = claimed ? ObjectAccessor::GetPlayer(*bot, claimed) : nullptr;
+    return victim && bot->IsWithinDist(victim, SHADOW_TOO_CLOSE) &&
+           TofuAutonomousAlt::IsGankVictim(bot, victim, false) && !MayEngage(bot, victim);
 }
 
 ObjectGuid FoeOf(Player* bot)

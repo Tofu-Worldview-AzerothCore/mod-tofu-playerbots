@@ -16,6 +16,7 @@
 #include "Timer.h"
 #include "TofuAutonomousAlt.h"
 #include "TofuEliteFights.h"
+#include "TofuElites.h"
 #include "TofuRecovery.h"
 #include "TofuTemperament.h"
 
@@ -24,6 +25,7 @@ namespace
 constexpr float GANK_READY_HEALTH_PCT = 60.0f;  // below this the stock "eat" (relevance 4.1) gets to run first
 constexpr float GANK_ATTACK_DISTANCE = 40.0f;   // closer than this, with line of sight, the combat engine takes over
 constexpr float GANK_WAIT_DISTANCE = 60.0f;     // as close as it comes to a victim it cannot attack now
+constexpr float ELITE_WAIT_DISTANCE = 100.0f;   // the same for an elite, which waits for good odds from out of reach
 constexpr float GANK_PROGRESS = 5.0f;           // yards nearer that count as progress
 constexpr float GANK_LEAVE_SPOT = 50.0f;        // a bot that stays this close to one spot gets nowhere
 constexpr float GANK_JUMP = 100.0f;             // a longer step than this was a teleport
@@ -133,7 +135,9 @@ bool TofuGankRideAction::Execute(Event /*event*/)
     if (claim.zoneId && victim->GetZoneId() != claim.zoneId)
         return false;
 
-    if (bot->IsWithinDist(victim, GANK_WAIT_DISTANCE) && !TofuAutonomousAlt::IsGankVictim(bot, victim, true))
+    float const waitDistance =
+        TofuElites::IsElite(bot->GetGUID().GetCounter()) ? ELITE_WAIT_DISTANCE : GANK_WAIT_DISTANCE;
+    if (bot->IsWithinDist(victim, waitDistance) && !TofuAutonomousAlt::IsGankVictim(bot, victim, true))
     {
         if (claim.stuck)
             TofuAutonomousAlt::SetGankRideStuck(guid, false);

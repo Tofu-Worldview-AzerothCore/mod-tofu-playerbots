@@ -5,9 +5,11 @@
  */
 
 #include "DpsTargetValue.h"
+
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "Strategy.h"
+#include "TofuEliteFights.h"
 
 class FindMaxThreatGapTargetStrategy : public FindTargetStrategy
 {
@@ -276,6 +278,13 @@ Unit* DpsTargetValue::Calculate()
     Unit* rti = RtiTargetValue::Calculate();
     if (rti && exclusions.find(rti->GetGUID()) == exclusions.end())
         return rti;
+
+    // Tofu: an elite goes for the enemy its unit picked.
+    if (ObjectGuid const foe = TofuElites::FoeOf(bot); foe && bot->IsInCombat())
+        if (Player* enemy = ObjectAccessor::GetPlayer(*bot, foe);
+            enemy && enemy->IsAlive() && bot->IsWithinDist(enemy, sPlayerbotAIConfig.SightDistance) &&
+            bot->IsValidAttackTarget(enemy) && bot->IsWithinLOSInMap(enemy))
+            return enemy;
 
     float dps = AI_VALUE(float, "estimated group dps");
 

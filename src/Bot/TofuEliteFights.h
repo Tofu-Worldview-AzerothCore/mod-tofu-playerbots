@@ -43,6 +43,16 @@ bool WaitsToAccept(Player* bot);
 // Any thread. The unit is together and healthy, or never fought.
 bool IsRallied(Player* bot);
 
+// Any thread. The bot leaves its fight, and is not fit for it again yet.
+bool IsLeaving(Player* bot);
+// Map thread of the bot. Half its health and mana is enough now, because a mate fights.
+bool IsFitForMate(Player* bot);
+// Map thread of the bot. Its unit is ready, and the odds are good enough to attack this character, or to join a mate
+// that fights. True for a bot that is no elite.
+bool MayEngage(Player* bot, Player* target);
+// Map thread of the bot. It hunts a character that it does not dare to attack now, and is too close to it.
+bool KeepsDistance(Player* bot);
+
 // Any thread. The enemy the bot goes for now, or empty: its unit fights that one, or did shortly before.
 ObjectGuid FoeOf(Player* bot);
 }  // namespace TofuElites

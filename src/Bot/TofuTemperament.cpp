@@ -38,11 +38,6 @@ constexpr float SAFE_RANGE = 45.0f;           // farther away it stops running
 constexpr float FIGHT_RANGE = 80.0f;          // players it fights that are farther away do not count
 constexpr float GREET_RANGE = 12.0f;
 constexpr uint32 RUN_SECONDS = 20;            // the longest run from a character that does not attack
-constexpr float ELITE_BREAK_HEALTH = 35.0f;    // an elite below this breaks off a fight with players
-constexpr float ELITE_RETURN_HEALTH = 70.0f;   // and fights on from here
-constexpr float ELITE_FINISH_HEALTH = 15.0f;   // but not while its enemy is this close to dead
-constexpr uint32 ELITE_BREAK_SECONDS = 15;     // the longest try to get away; then it turns and fights
-constexpr uint32 ELITE_BREAK_PAUSE_SECONDS = 30;
 constexpr uint32 RUN_PAUSE_SECONDS = 60;      // then it goes back to what it did, that character near or not
 constexpr uint32 GREET_BOT_SECONDS = 1800;    // one bot to one character
 constexpr uint32 GREET_PLAYER_SECONDS = 60;   // all bots to one character
@@ -403,18 +398,26 @@ bool UpdateRecovery(Player* bot)
     if (!bot->IsAlive() || !IsRecovering(bot))
         return false;
 
-    if (IsRestored(bot))
+    bool const restored = IsRestored(bot);
+    if (restored || TofuElites::IsFitForMate(bot))
     {
-        std::unique_lock lock(g_Mutex);
-        if (auto const it = g_Bots.find(Low(bot)); it != g_Bots.end())
-            it->second.recovering = false;
+        {
+            std::unique_lock lock(g_Mutex);
+            if (auto const it = g_Bots.find(Low(bot)); it != g_Bots.end())
+                it->second.recovering = false;
+        }
+        if (restored && TofuElites::IsElite(Low(bot)) && !bot->IsInCombat())
+            GET_PLAYERBOT_AI(bot)->forceRebuff.Begin(false);
         return false;
     }
 
     return !bot->IsInCombat() && CanAct(bot);
 }
 
-bool MayAttackNow(Player* bot, Player* target) { return MayStartFight(bot, target) && !IsRecovering(bot); }
+bool MayAttackNow(Player* bot, Player* target)
+{
+    return MayStartFight(bot, target) && !IsRecovering(bot) && TofuElites::MayEngage(bot, target);
+}
 
 bool UpdateRunning(Player* bot)
 {
@@ -452,19 +455,7 @@ bool UpdateRunning(Player* bot)
     {
         float const health = bot->GetHealthPct();
         if (self.parity)
-        {
-            // An elite breaks off to heal, and turns to fight again when it cannot get away.
-            if (!nerve && health < ELITE_BREAK_HEALTH && enemyHealth > ELITE_FINISH_HEALTH && now >= pause)
-            {
-                nerve = true;
-                since = now;
-            }
-            else if (nerve && (health >= ELITE_RETURN_HEALTH || now >= since + ELITE_BREAK_SECONDS))
-            {
-                nerve = false;
-                pause = now + ELITE_BREAK_PAUSE_SECONDS;
-            }
-        }
+            nerve = TofuElites::IsLeaving(bot);  // it goes by its odds
         else
         {
             // It keeps running while hit until its health is low; then its nerve decides.

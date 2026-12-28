@@ -29,7 +29,6 @@ constexpr float SHELTER_REACHED = 10.0f;
 constexpr float RECOVER_RANGE = 60.0f;               // bots attack enemy players from this far
 constexpr uint32 KEEP_AWAY_MS = 20 * IN_MILLISECONDS;  // the longest way away from them before it eats
 constexpr uint32 RECOVER_GAP_MS = 30 * IN_MILLISECONDS;  // a longer pause is a new recovery; a meal takes up to 20 s
-constexpr float ELITE_JOIN_HEALTH = 50.0f;    // an elite joins a fight of its unit from here
 constexpr float ELITE_ATTACK_RANGE = 40.0f;   // closer than this, with line of sight, the combat engine takes over
 constexpr float ELITE_CHASE_RANGE = 200.0f;
 
@@ -69,13 +68,20 @@ bool FindShelter(Player* bot, GuidVector const& npcs, float& x, float& y)
 
 void TofuTemperamentStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
-    triggers.push_back(new TriggerNode("tofu run", {NextAction("tofu run", ACTION_RUN)}));
+    triggers.push_back(new TriggerNode(
+        "tofu run", {NextAction("tofu slip away", ACTION_RUN + 1.0f), NextAction("tofu run", ACTION_RUN)}));
+    triggers.push_back(new TriggerNode("tofu keep distance", {NextAction("tofu run", ACTION_HIGH + 6)}));
     triggers.push_back(new TriggerNode("tofu recover", {NextAction("tofu recover", ACTION_RUN), NextAction("eat", ACTION_RUN - 0.1f), NextAction("drink", ACTION_RUN - 0.2f)}));
     triggers.push_back(new TriggerNode("tofu elite fight", {NextAction("tofu elite fight", ACTION_HIGH + 5)}));
     triggers.push_back(new TriggerNode("tofu greet", {NextAction("tofu greet", ACTION_RUN)}));
 }
 
 bool TofuRunTrigger::IsActive() { return TofuTemperament::UpdateRunning(bot); }
+
+bool TofuKeepDistanceTrigger::IsActive()
+{
+    return bot->IsAlive() && !bot->IsInCombat() && !bot->IsInFlight() && TofuElites::KeepsDistance(bot);
+}
 
 bool TofuRecoverTrigger::IsActive() { return TofuTemperament::UpdateRecovery(bot); }
 
@@ -103,8 +109,7 @@ bool TofuEliteFightTrigger::IsActive()
     if (!enemy || PlayerbotAI::IsHeal(bot))
         return false;
 
-    // Alone against it again: only when the whole unit is ready. While a mate fights, half health is enough.
-    return TofuElites::IsRallied(bot) || (enemy->IsInCombat() && bot->GetHealthPct() >= ELITE_JOIN_HEALTH);
+    return TofuElites::MayEngage(bot, enemy);
 }
 
 bool TofuEliteFightAction::Execute(Event /*event*/)
@@ -117,8 +122,29 @@ bool TofuEliteFightAction::Execute(Event /*event*/)
     return MoveNear(enemy, ELITE_ATTACK_RANGE / 2.0f);
 }
 
+bool TofuSlipAwayAction::isUseful()
+{
+    return TofuElites::IsLeaving(bot) && !bot->HasUnitState(UNIT_STATE_DIED) && !bot->HasStealthAura() &&
+           !bot->HasInvisibilityAura();
+}
+
+bool TofuSlipAwayAction::Execute(Event /*event*/)
+{
+    for (char const* name : {"vanish", "shadowmeld", "feign death", "invisibility", "stealth", "prowl"})
+        if (botAI->HasSpell(name) && botAI->CanCastSpell(name, bot) && botAI->CastSpell(name, bot))
+        {
+            bot->AttackStop();
+            return true;
+        }
+    return false;
+}
+
 bool TofuRunAction::Execute(Event /*event*/)
 {
+    // Feigning death ends with the first step.
+    if (bot->IsInCombat() && bot->HasUnitState(UNIT_STATE_DIED))
+        return true;
+
     // One step at a time; the trigger decides when to stop. Any other movement is replaced.
     uint32 const now = getMSTime();
     if (now < _stepUntil && bot->isMoving() && !bot->GetVictim())
@@ -185,8 +211,13 @@ bool TofuRecoverAction::Execute(Event event)
     if (botAI->GetState() == BOT_STATE_COMBAT)
         return botAI->DoSpecificAction("drop target", Event(), true);  // to the other engine
 
-    if (now < _keepAwayUntil)
+    if (now < _keepAwayUntil && !botAI->HasAura("shadowmeld", bot))
     {
+        if (TofuElites::IsLeaving(bot) && !bot->HasStealthAura())
+            for (char const* name : {"stealth", "prowl"})
+                if (botAI->HasSpell(name) && botAI->CanCastSpell(name, bot) && botAI->CastSpell(name, bot))
+                    return true;
+
         Player* enemy = TofuTemperament::NearestEnemy(bot, RECOVER_RANGE);
         if (enemy && bot->IsWithinLOSInMap(enemy) && TofuRunAction::Execute(event))
             return true;
