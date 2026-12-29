@@ -290,6 +290,35 @@ void RandomPlayerbotMgr::LogPlayerLocation()
     }
 }
 
+// Tofu: a run of the manager decides what to do and leaves the bots themselves to its next updates (one every
+// ReactDelay, 100 ms), a few milliseconds each, so that no single world tick carries the whole batch. World thread only.
+namespace
+{
+constexpr uint32 TOFU_SLICE_MS = 5;       // of one update; the bot that passes it is still finished
+constexpr uint32 TOFU_SLOW_BOT_MS = 50;   // one bot that takes longer is logged
+
+struct TofuWork
+{
+    std::vector<uint32> bots;         // the online set when the run began
+    std::size_t next = 0;             // into bots
+    uint32 updates = 0;               // bots still to update
+    uint32 logins = 0;                // bots still to log in, once the updates are done
+    uint32 maxLogins = 0;             // places free when the run began
+    bool loggingIn = false;
+    std::vector<ObjectGuid> logouts;  // everyone, when no player is left
+    uint32 runAt = 0;                 // getMSTime() of the last run
+    uint32 interval = 0;              // from that run to the next, in ms
+
+    bool Pending() const { return next < bots.size() || !logouts.empty(); }
+    void EndBots()
+    {
+        bots.clear();
+        next = 0;
+    }
+};
+TofuWork tofuWork;
+}  // namespace
+
 void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
 {
     if (totalPmo)
@@ -299,6 +328,86 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
 
     if (!sPlayerbotAIConfig.RandomBotAutologin || !sPlayerbotAIConfig.Enabled)
         return;
+
+    // Tofu: the work the last run left; the next run waits until it is done.
+    if (tofuWork.Pending())
+    {
+        PerfMonitorOperation* workPmo = sPerfMonitor.start(PERF_MON_TOTAL, "RandomPlayerbotMgr::Work");
+        uint32 const sliceStart = getMSTime();
+        auto const sliceOver = [sliceStart] { return GetMSTimeDiffToNow(sliceStart) >= TOFU_SLICE_MS; };
+        auto const logSlow = [](uint32 bot, uint32 start, char const* what)
+        {
+            if (uint32 const took = GetMSTimeDiffToNow(start); took >= TOFU_SLOW_BOT_MS)
+                LOG_INFO("module", "TofuBotManager: the {} of random bot {} took {} ms.", what, bot, took);
+        };
+
+        // A player is back: whoever is still online stays.
+        if (!tofuWork.logouts.empty() && sWorldSessionMgr->GetActiveAndQueuedSessionCount() > 0)
+            tofuWork.logouts.clear();
+        while (!tofuWork.logouts.empty() && !sliceOver())
+        {
+            ObjectGuid const guid = tofuWork.logouts.back();
+            tofuWork.logouts.pop_back();
+            uint32 const start = getMSTime();
+            LogoutPlayerBot(guid);
+            logSlow(guid.GetCounter(), start, "logout");
+        }
+
+        while (tofuWork.next < tofuWork.bots.size() && !sliceOver())
+        {
+            uint32 const bot = tofuWork.bots[tofuWork.next++];
+            bool const online = GetPlayerBot(bot) != nullptr;
+            // It may have left the set since the run.
+            if (online != tofuWork.loggingIn && currentBots.contains(bot))
+            {
+                uint32 const start = getMSTime();
+                uint32 const restarts = _tofuRestartsThisUpdate;
+                bool const done = ProcessBot(bot);
+                if (tofuWork.loggingIn)
+                {
+                    logSlow(bot, start, "login");
+                    if (done)
+                    {
+                        if (!--tofuWork.logins)
+                            tofuWork.EndBots();
+                        break;  // one in each update: most of a login's cost comes when its data arrives
+                    }
+                }
+                else
+                {
+                    Player* player = GetPlayerBot(bot);
+                    logSlow(bot, start,
+                            _tofuRestartsThisUpdate != restarts               ? "restart or regear"
+                            : player && player->IsBeingTeleported() ? "teleport"
+                                                                    : "update");
+                    if (done && tofuWork.updates)
+                        --tofuWork.updates;
+                }
+            }
+
+            if (!tofuWork.loggingIn && (!tofuWork.updates || tofuWork.next >= tofuWork.bots.size()))
+            {
+                // The updates are done; what is left of their number goes to the logins, as in stock.
+                if (tofuWork.logins && botLoading.empty())
+                {
+                    tofuWork.logins = std::min(tofuWork.logins + tofuWork.updates, tofuWork.maxLogins);
+                    tofuWork.loggingIn = true;
+                    tofuWork.next = 0;
+                }
+                else
+                    tofuWork.EndBots();
+            }
+        }
+
+        if (workPmo)
+            workPmo->finish();
+
+        uint32 const sinceRun = GetMSTimeDiffToNow(tofuWork.runAt);
+        SetNextCheckDelay(tofuWork.Pending() || sinceRun >= tofuWork.interval ? 0 : tofuWork.interval - sinceRun);
+        return;
+    }
+
+    tofuWork.runAt = getMSTime();
 
     if (sPlayerbotAIConfig.RandomBotConcentrateInPlayerZone)
         UpdatePlayerZones();
@@ -381,10 +490,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     }
 
     GetBots();
-    // Copied deliberately: ProcessBot() erases from currentBots while this is
-    // being iterated below, so the loops must run over a snapshot.
-    std::unordered_set<uint32> availableBots = currentBots;
-    uint32 availableBotCount = availableBots.size();
+    uint32 availableBotCount = currentBots.size();
     uint32 onlineBotCount = playerBots.size();
     // Tofu: autonomous alts are in playerBots too; they take no place of the fixed population.
     if (tofuPopulation)
@@ -404,7 +510,8 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     }
 
     uint32 updateIntervalTurboBoost = _isBotInitializing ? 1 : sPlayerbotAIConfig.RandomBotUpdateInterval;
-    SetNextCheckDelay(updateIntervalTurboBoost * (onlineBotFocus + 25) * 10);
+    tofuWork.interval = updateIntervalTurboBoost * (onlineBotFocus + 25) * 10;
+    SetNextCheckDelay(tofuWork.interval);
 
     PerfMonitorOperation* pmo = sPerfMonitor.start(
         PERF_MON_TOTAL,
@@ -433,7 +540,10 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
             if (RealPlayerLastTimeSeen != 0 && onlineBotCount > 0 &&
                 time(nullptr) > RealPlayerLastTimeSeen + sPlayerbotAIConfig.DisabledWithoutRealPlayerLogoutDelay)
             {
-                LogoutAllBots();
+                // Tofu: whom LogoutAllBots would log out, spread over the next updates.
+                for (auto const& [guid, bot] : playerBots)
+                    if (bot && GET_PLAYERBOT_AI(bot) && !IsSelfBot(bot))
+                        tofuWork.logouts.push_back(guid);
                 LOG_INFO("playerbots", "Logout all bots due no real player session.");
             }
         }
@@ -501,48 +611,25 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
             : 0;
     uint32 loginBots = std::min(sPlayerbotAIConfig.RandomBotsPerInterval - updateBots, maxNewBots);
 
-    if (!availableBots.empty())
+    // Tofu: the bots are updated and logged in by the next updates (above). A copy of the set, because ProcessBot() erases
+    // from it.
+    if (tofuWork.logouts.empty() && !currentBots.empty())
     {
-        // Update bots
-        for (auto bot : availableBots)
-        {
-            if (!GetPlayerBot(bot))
-                continue;
-
-            if (ProcessBot(bot))
-            {
-                updateBots--;
-            }
-
-            if (!updateBots)
-                break;
-        }
-
+        tofuWork.bots.assign(currentBots.begin(), currentBots.end());
+        tofuWork.next = 0;
+        tofuWork.updates = updateBots;
+        tofuWork.logins = loginBots;
+        tofuWork.maxLogins = maxNewBots;
+        tofuWork.loggingIn = false;
         if (loginBots && botLoading.empty())
-        {
-            loginBots += updateBots;
-            loginBots = std::min(loginBots, maxNewBots);
-
-            LOG_DEBUG("playerbots", "{} new bots prepared to login", loginBots);
-
-            // Log in bots
-            for (auto bot : availableBots)
-            {
-                if (GetPlayerBot(bot))
-                    continue;
-
-                if (ProcessBot(bot))
-                {
-                    loginBots--;
-                }
-
-                if (!loginBots)
-                    break;
-            }
-
             DelayLoginBotsTimer = 0;
-        }
     }
+    if (tofuWork.Pending())
+        SetNextCheckDelay(0);
+
+    if (uint32 const took = GetMSTimeDiffToNow(tofuWork.runAt); took >= TOFU_SLOW_BOT_MS)
+        LOG_INFO("module", "TofuBotManager: a run over {} random bots took {} ms before their updates.",
+                 currentBots.size(), took);
 
     if (pmo)
         pmo->finish();
