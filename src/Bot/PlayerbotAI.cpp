@@ -1727,7 +1727,9 @@ void PlayerbotAI::DoNextAction(bool min)
 
     if (minimal)
     {
-        if (!bot->isAFK() && !bot->InBattleground() && !HasGameClientMaster())
+        // Tofu: nor in a battle for Wintergrasp, which throws out whoever is AFK
+        if (!bot->isAFK() && !bot->InBattleground() && !HasGameClientMaster() &&
+            !(bot->GetGroup() && bot->GetGroup()->isBFGroup()))
             bot->ToggleAFK();
 
         SetNextCheckDelay(sPlayerbotAIConfig.PassiveDelay);
@@ -4686,6 +4688,10 @@ Player* PlayerbotAI::FindNewMaster()
     if (!group)
         return nullptr;
 
+    // Tofu: the raid of a battle for Wintergrasp holds everyone who fights there; no player in it is a random bot's master.
+    if (group->isBFGroup() && sRandomPlayerbotMgr.IsRandomBot(bot))
+        return nullptr;
+
     Player* groupLeader = GetGroupLeader();
     PlayerbotAI* leaderBotAI = GET_PLAYERBOT_AI(groupLeader);
     // Tofu: a player's character takes only a player who may control it (TofuFamily::MayBecomeMaster).
@@ -4886,6 +4892,10 @@ bool PlayerbotAI::AllowActive(ActivityType activityType)
 
     // bot is inside a BG, dungeon, or raid — always active
     if (!WorldPosition(bot).isOverworld())
+        return true;
+
+    // Tofu: or in a battle for Wintergrasp, which lies on the overworld
+    if (bot->GetGroup() && bot->GetGroup()->isBFGroup())
         return true;
 
     // bot is waiting in a BG queue — stay active to speed up join

@@ -1797,6 +1797,10 @@ bool BGTactics::Execute(Event /*event*/)
         if (bgType == BATTLEGROUND_AV)
             return true;
 
+        // Tofu: nor does a bot of the team director leave for one.
+        if (Position directedSpot; TofuBattleDirector::SpotFor(bot, directedSpot))
+            return true;
+
         if (!startNewPathBegin(*vPaths))
             return moveToObjective(true);
 
@@ -2154,6 +2158,15 @@ bool BGTactics::selectObjective(bool reset)
     BattlegroundTypeId bgType = bg->GetBgTypeID();
     if (bgType == BATTLEGROUND_RB)
         bgType = bg->GetBgTypeID(true);
+
+    // Tofu: where the team director wants it now. In Warsong Gulch the tactics below ask for it themselves.
+    if (Position directedSpot; bgType != BATTLEGROUND_WS && TofuBattleDirector::SpotFor(bot, directedSpot))
+    {
+        pos.Set(directedSpot.GetPositionX(), directedSpot.GetPositionY(), directedSpot.GetPositionZ(), bot->GetMapId());
+        posMap["bg objective"] = pos;
+        return true;
+    }
+
     switch (bgType)
     {
         case BATTLEGROUND_AV:
@@ -4671,7 +4684,8 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
 
             // Reset objective and take new path for defending
             resetObjective();
-            if (!startNewPathBegin(vPaths))
+            Position directedSpot;  // Tofu: a bot of the team director takes no random route
+            if (TofuBattleDirector::SpotFor(bot, directedSpot) || !startNewPathBegin(vPaths))
                 moveToObjective(true);
             return true;
         }

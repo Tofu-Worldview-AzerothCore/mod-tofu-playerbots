@@ -1926,6 +1926,10 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
     if (bot->InBattlegroundQueue())
         return false;
 
+    // Tofu: nor one that fights for Wintergrasp, which would lose its raid or be teleported away.
+    if (bot->GetGroup() && bot->GetGroup()->isBFGroup())
+        return false;
+
      uint32 botId = bot->GetGUID().GetCounter();
 
     // if death revive
