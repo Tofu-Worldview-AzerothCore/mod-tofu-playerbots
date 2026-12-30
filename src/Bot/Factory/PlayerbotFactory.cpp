@@ -4344,8 +4344,10 @@ void PlayerbotFactory::InitPotions()
         if (!proto)
             continue;
 
-        uint32 maxCount = proto->GetMaxStackSize();
-        if (Item* newItem = StoreNewItemInInventorySlot(bot, itemId, urand(maxCount / 2, maxCount)))
+        // Tofu: potions stack to 200 here, so a full stack is far more than a bot needs.
+        constexpr uint32 POTIONS_MAX = 10;
+        uint32 const maxCount = std::min<uint32>(proto->GetMaxStackSize(), POTIONS_MAX);
+        if (Item* newItem = StoreNewItemInInventorySlot(bot, itemId, urand(std::max<uint32>(maxCount / 2, 1), maxCount)))
             newItem->AddToUpdateQueueOf(bot);
     }
 }
