@@ -71,6 +71,7 @@ public:
         creators["plague strike 3s"] = &DeathKnightTriggerFactoryInternal::plague_strike_3s;
         creators["dd cd and plague strike 3s"] = &DeathKnightTriggerFactoryInternal::dd_cd_and_plague_strike_3s;
         creators["horn of winter"] = &DeathKnightTriggerFactoryInternal::horn_of_winter;
+        creators["anti magic"] = &DeathKnightTriggerFactoryInternal::anti_magic;  // Tofu
         creators["mind freeze"] = &DeathKnightTriggerFactoryInternal::mind_freeze;
         creators["mind freeze on enemy healer"] = &DeathKnightTriggerFactoryInternal::mind_freeze_on_enemy_healer;
         creators["strangulate"] = &DeathKnightTriggerFactoryInternal::strangulate;
@@ -115,6 +116,7 @@ private:
     static Trigger* icy_touch_on_attacker(PlayerbotAI* botAI) { return new IcyTouchDebuffOnAttackerTrigger(botAI); }
     static Trigger* improved_icy_talons(PlayerbotAI* botAI) { return new ImprovedIcyTalonsTrigger(botAI); }
     static Trigger* horn_of_winter(PlayerbotAI* botAI) { return new HornOfWinterTrigger(botAI); }
+    static Trigger* anti_magic(PlayerbotAI* botAI) { return new AntiMagicTrigger(botAI); }  // Tofu
     static Trigger* mind_freeze(PlayerbotAI* botAI) { return new MindFreezeInterruptSpellTrigger(botAI); }
     static Trigger* mind_freeze_on_enemy_healer(PlayerbotAI* botAI)
     {

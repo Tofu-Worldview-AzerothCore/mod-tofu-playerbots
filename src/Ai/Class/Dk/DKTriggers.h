@@ -199,6 +199,14 @@ public:
     ArmyOfTheDeadTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "army of the dead") {}
 };
 
+// Tofu: an attacker is casting or channeling a non-physical spell at the bot.
+class AntiMagicTrigger : public Trigger
+{
+public:
+    AntiMagicTrigger(PlayerbotAI* botAI) : Trigger(botAI, "anti magic") {}
+    bool IsActive() override;
+};
+
 class HysteriaNoCooldownTrigger : public SpellNoCooldownTrigger
 {
 public:

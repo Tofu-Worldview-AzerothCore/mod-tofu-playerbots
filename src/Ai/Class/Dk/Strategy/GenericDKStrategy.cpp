@@ -53,6 +53,8 @@ void GenericDKStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     MeleeCombatStrategy::InitTriggers(triggers);
 
+    // Tofu: the zone where the bot has it, else the shell (the action node's alternative).
+    triggers.push_back(new TriggerNode("anti magic", { NextAction("anti magic zone", ACTION_HIGH + 3) }));
     triggers.push_back(
         new TriggerNode("mind freeze", { NextAction("mind freeze", ACTION_HIGH + 1) }));
     triggers.push_back(

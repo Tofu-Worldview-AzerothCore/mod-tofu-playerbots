@@ -17,6 +17,26 @@ bool DKPresenceTrigger::IsActive()
            !botAI->HasAura("frost presence", target);
 }
 
+bool AntiMagicTrigger::IsActive()
+{
+    for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
+    {
+        Unit* attacker = botAI->GetUnit(guid);
+        if (!attacker)
+            continue;
+
+        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+        {
+            Spell* spell = attacker->GetCurrentSpell(type);
+            if (spell && spell->GetSpellInfo() && spell->m_targets.GetUnitTarget() == bot &&
+                (spell->GetSpellInfo()->GetSchoolMask() & ~SPELL_SCHOOL_MASK_NORMAL))
+                return true;
+        }
+    }
+
+    return false;
+}
+
 bool PestilenceGlyphTrigger::IsActive()
 {
     if (!SpellTrigger::IsActive())
