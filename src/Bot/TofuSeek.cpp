@@ -1275,7 +1275,9 @@ void RewardTaxpayer(Visit& visit, Player* bot, Player* player)
     else if (player->GetHonorPoints() < honorCap)
     {
         uint32 const honor = std::min(TAX_HONOR, honorCap - player->GetHonorPoints());
+        player->UpdateHonorFields();  // first, so that honor after midnight counts for the new day
         player->ModifyHonorPoints(int32(honor));
+        player->ApplyModUInt32Value(PLAYER_FIELD_TODAY_CONTRIBUTION, int32(honor), true);  // ModifyHonorPoints leaves today's honor out
         ChatHandler(player->GetSession()).PSendSysMessage("You receive {} honor points.", honor);
         Decline(visit, bot, player, "thanks_honor", "takes the tax and gives honor");
     }
