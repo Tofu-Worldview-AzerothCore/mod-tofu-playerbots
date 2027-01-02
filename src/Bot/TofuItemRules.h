@@ -19,6 +19,9 @@ void Load();
 // Gear with a source: loot, a vendor, a quest, an achievement, a craft someone can learn, a starting outfit, or an item that makes it. True for anything that is not gear. Any thread.
 bool Obtainable(ItemTemplate const* proto);
 
+// Like Obtainable, but for any item, not only weapons and armor: enchant sources and gems. Any thread.
+bool Sourced(ItemTemplate const* proto);
+
 // Stock gear with no source at all that is also flagged hidden or deprecated, or named like a test item, and every item of Playerbots.TofuItems.DevItems. Narrower than !Obtainable, because it is deleted. Any thread.
 bool IsDevItem(ItemTemplate const* proto);
 

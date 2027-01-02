@@ -329,6 +329,8 @@ bool Obtainable(ItemTemplate const* proto)
     return !ready || !proto || !IsGear(*proto) || obtainable.contains(proto->ItemId);
 }
 
+bool Sourced(ItemTemplate const* proto) { return !ready || !proto || obtainable.contains(proto->ItemId); }
+
 bool IsDevItem(ItemTemplate const* proto) { return ready && proto && devItems.contains(proto->ItemId); }
 
 bool MayEquip(Player* player, Item const* item)

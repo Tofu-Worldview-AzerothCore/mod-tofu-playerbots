@@ -56,6 +56,12 @@ uint32 LevelLag(uint32 tier);
 
 bool AllowsEnchants(uint32 tier);
 
+// Whether a ScopedTier is in force for this bot on this thread.
+bool Scoped(Player* bot);
+
+// Whether gear of this tier (0 for none) gets enchants and gems: a scoped tier by the tier alone at any level, any other from Playerbots.MinEnchantingBotLevel.
+bool Enchants(Player* bot, uint32 tier);
+
 // How many of 100 (or whatever the five add up to) bots get each tier, tier 1 first: Playerbots.TofuGearTiers.Weights.
 std::vector<uint32> Weights();
 

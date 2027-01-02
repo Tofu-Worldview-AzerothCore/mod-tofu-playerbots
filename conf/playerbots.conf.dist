@@ -1339,6 +1339,7 @@ Playerbots.RandomGearLoweringChance = 0
 # TierN: "gray,white,green,blue,epic;lag;enchants" (quality weights, levels behind, 1 = enchants and gems at 60+)
 # Tiers 6 to 9 are for the elites (TofuElites) only: each elite rolls its own once and is geared once. Their line has a fourth part, ";lowest,highest": the item levels to pick from. A slot with nothing wearable there goes one elite tier down.
 # RegearOnLogin: 1 strips and re-gears every random bot to its tier when it logs in; use once, then set back to 0
+#        A module that gears a class bot by a tier it picked (the battleground filler) gets more below level 80: a tier of 4 or 5 enchants at any level, and tiers 6 to 9 ignore their quality weights and item level windows and take the best obtainable green to epic gear of any required level, in every slot, with enchants, professions, heirlooms from tier 7, and the Warsong Gulch reputation from tier 7. Rolled random bots are not affected.
 Playerbots.TofuGearTiers.Enable = 0
 Playerbots.TofuGearTiers.Weights = "7,24,38,24,7"
 Playerbots.TofuGearTiers.Tier1 = "25,25,50,0,0;8;0"

@@ -9,6 +9,7 @@
 #include "Config.h"
 #include "Log.h"
 #include "Player.h"
+#include "PlayerbotAIConfig.h"
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
@@ -188,6 +189,15 @@ ScopedTier::~ScopedTier()
 {
     scopedGuid = 0;
     scopedTier = 0;
+}
+
+bool Scoped(Player* bot) { return scopedTier && bot && bot->GetGUID().GetCounter() == scopedGuid; }
+
+bool Enchants(Player* bot, uint32 tier)
+{
+    if (Scoped(bot))
+        return AllowsEnchants(scopedTier);
+    return bot->GetLevel() >= sPlayerbotAIConfig.MinEnchantingBotLevel && (!tier || AllowsEnchants(tier));
 }
 
 uint32 TierOf(Player* bot)

@@ -40,6 +40,8 @@
 #include "StatsWeightCalculator.h"
 #include "TofuElites.h"
 #include "TofuGearTiers.h"
+#include "TofuItemRules.h"
+#include "TofuTwink.h"
 #include "TofuPopulation.h"
 #include "SpellMgr.h"
 #include "Trainer.h"
@@ -107,6 +109,7 @@ std::list<uint32> PlayerbotFactory::classQuestIds;
 std::list<uint32> PlayerbotFactory::specialQuestIds;
 std::vector<uint32> PlayerbotFactory::enchantSpellIdCache;
 std::vector<uint32> PlayerbotFactory::enchantGemIdCache;
+static constexpr std::size_t TWINK_CANDIDATES = 80; // Tofu
 std::unordered_map<uint32, std::vector<uint32>> PlayerbotFactory::trainerIdCache;
 std::vector<uint32> PlayerbotFactory::ccBreakTrinketCache;
 
@@ -1023,8 +1026,7 @@ void PlayerbotFactory::Randomize(bool incremental)
     // if (pmo)
     //     pmo->finish();
 
-    if (bot->GetLevel() >= sPlayerbotAIConfig.MinEnchantingBotLevel &&
-        (!tofuTier || TofuGearTiers::AllowsEnchants(tofuTier)))  // Tofu: low gear tiers get no enchants or gems
+    if (TofuGearTiers::Enchants(bot, tofuTier))  // Tofu: low gear tiers get no enchants or gems, a scoped tier at any level
     {
         ApplyEnchantAndGemsNew();
     }
@@ -2408,6 +2410,9 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
         return;
     }
 
+    TofuTwink::Prepare(bot, tofuTier);  // Tofu: professions and reputation first, because items ask for them
+    bool const twink = TofuTwink::Applies(bot, tofuTier);
+
     std::unordered_map<uint8, std::vector<std::pair<uint32, int32>>> items;
     // int tab = AiFactory::GetPlayerSpecTab(bot);
 
@@ -2449,13 +2454,13 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
         if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
             continue;
 
-        if (level < 50 && (slot == EQUIPMENT_SLOT_TRINKET1 || slot == EQUIPMENT_SLOT_TRINKET2))
+        if (!twink && level < 50 && (slot == EQUIPMENT_SLOT_TRINKET1 || slot == EQUIPMENT_SLOT_TRINKET2))
             continue;
 
-        if (level < 30 && (slot == EQUIPMENT_SLOT_NECK || slot == EQUIPMENT_SLOT_HEAD))
+        if (!twink && level < 30 && (slot == EQUIPMENT_SLOT_NECK || slot == EQUIPMENT_SLOT_HEAD))
             continue;
 
-        if (level < 20 && (slot == EQUIPMENT_SLOT_FINGER1 || slot == EQUIPMENT_SLOT_FINGER2))
+        if (!twink && level < 20 && (slot == EQUIPMENT_SLOT_FINGER1 || slot == EQUIPMENT_SLOT_FINGER2))
             continue;
 
         if (level < 5 && (slot != EQUIPMENT_SLOT_MAINHAND) && (slot != EQUIPMENT_SLOT_OFFHAND) &&
@@ -2514,7 +2519,7 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
             windowTop = bot->GetLevel() > lag ? bot->GetLevel() - lag : 1;
         }
 
-        uint32 const windowFloor = uint32(std::max((int32)windowTop - delta, 0));
+        uint32 const windowFloor = twink ? 0 : uint32(std::max((int32)windowTop - delta, 0));  // Tofu: twinks take the best of any level
         uint32 levelTop = windowTop;
         uint32 levelFloor = windowFloor;
         int32 const topQuality = desiredQuality;
@@ -2566,27 +2571,46 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
             return true;
         };
 
-        do
+        // Tofu: a twink slot may gear from heirlooms, and then searches nothing else.
+        if (twink && TofuTwink::RollHeirloom(tofuTier))
+        {
+            std::vector<uint32> types;
+            for (InventoryType type : GetPossibleInventoryTypeListBySlot((EquipmentSlots)slot))
+                types.push_back(type);
+            for (uint32 itemId : TofuTwink::Heirlooms(types))
+            {
+                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+                uint16 dest;
+                if (proto && CanEquipItem(proto) && CanEquipUnseenItem(slot, dest, itemId))
+                    items[slot].push_back({itemId, 0});
+            }
+        }
+        bool const heirloomSlot = !items[slot].empty();
+
+        if (!heirloomSlot) do
         {
             // Grey and white skip the limit only as a last resort, when no better quality found anything wearable.
             bool const shouldCheckGS = desiredQuality > ITEM_QUALITY_NORMAL || foundWearable;
 
             // Tofu: most gray and white gear has no required level, so a tier also searches those by item level.
             bool const tofuUnleveled = tofuTier && desiredQuality <= ITEM_QUALITY_NORMAL;
-            TofuGearTiers::SearchStep const window = tofuTier ? tofuSteps[tofuStep] : TofuGearTiers::SearchStep();
-            for (uint32 requiredLevel : TofuSearchLevels(levelTop, levelFloor, tofuUnleveled))
+            TofuGearTiers::SearchStep const window = tofuTier && !twink ? tofuSteps[tofuStep] : TofuGearTiers::SearchStep();
+            for (uint32 requiredLevel : TofuSearchLevels(levelTop, levelFloor, tofuUnleveled || twink))
             {
                 for (InventoryType inventoryType : GetPossibleInventoryTypeListBySlot((EquipmentSlots)slot))
                 {
                     for (uint32 itemId : sRandomItemMgr.GetEquipmentNew(requiredLevel, inventoryType))
                     {
-                        uint32 skipProb = 25;
+                        uint32 skipProb = twink ? TofuTwink::SkipChance(tofuTier) : 25;
                         if (urand(1, 100) <= skipProb)
                             continue;
 
                         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
                         if (requiredLevel == 0 && tofuUnleveled &&
                             (!proto || proto->ItemLevel <= levelFloor || proto->ItemLevel > levelTop))
+                            continue;
+                        // Tofu: an item with no required level is only a twink's within reach of its item level.
+                        if (requiredLevel == 0 && twink && (!proto || proto->ItemLevel > levelTop + 10))
                             continue;
                         if (window.maxItemLevel && (!proto || proto->ItemLevel < window.minItemLevel ||
                                                     proto->ItemLevel > window.maxItemLevel))
@@ -2612,7 +2636,8 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
                         if (proto->Class != ITEM_CLASS_WEAPON && proto->Class != ITEM_CLASS_ARMOR)
                             continue;
 
-                        if (proto->Quality != uint32(desiredQuality))
+                        // Tofu: a twink takes green, blue, and epic together and lets the stats decide.
+                        if (twink ? proto->Quality < ITEM_QUALITY_UNCOMMON || proto->Quality > ITEM_QUALITY_EPIC : proto->Quality != uint32(desiredQuality))
                             continue;
 
                         if (proto->Class == ITEM_CLASS_ARMOR &&
@@ -2637,9 +2662,15 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
                     }
                 }
             }
-        } while (tofuTier ? tofuNextQuality() : (items[slot].size() < 25 && nextSearchStep()));
+        } while (!twink && (tofuTier ? tofuNextQuality() : (items[slot].size() < 25 && nextSearchStep())));
 
         std::vector<std::pair<uint32, int32>>& ids = items[slot];
+        // Tofu: a twink searches every level; only the highest item levels are scored, so one roll stays short.
+        if (twink && !heirloomSlot && ids.size() > TWINK_CANDIDATES)
+        {
+            std::partial_sort(ids.begin(), ids.begin() + TWINK_CANDIDATES, ids.end(), [](auto const& a, auto const& b) { return sObjectMgr->GetItemTemplate(a.first)->ItemLevel > sObjectMgr->GetItemTemplate(b.first)->ItemLevel; });
+            ids.resize(TWINK_CANDIDATES);
+        }
         if (ids.empty())
         {
             continue;
@@ -4149,7 +4180,7 @@ bool PlayerbotFactory::TofuRegear()
     DestroyEquippedGear(bot);
     InitEquipment(false);
     InitAmmo();
-    if (bot->GetLevel() >= sPlayerbotAIConfig.MinEnchantingBotLevel && TofuGearTiers::AllowsEnchants(tofuTier))
+    if (TofuGearTiers::Enchants(bot, tofuTier))
         ApplyEnchantAndGemsNew();
     LOG_INFO("playerbots", "TofuGearTiers: {} (level {}) re-geared at tier {}.", bot->GetName(), bot->GetLevel(),
              tofuTier);
@@ -5369,6 +5400,10 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
         if (requiredLevel > bot->GetLevel())
             continue;
 
+        // Tofu: a scoped tier takes only gems a player can get.
+        if (TofuGearTiers::Scoped(bot) && !TofuItemRules::Sourced(gemTemplate))
+            continue;
+
         uint32 enchant_id = gemProperties->spellitemenchantement;
         if (!enchant_id)
             continue;
@@ -5409,6 +5444,10 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
 
             uint32 requiredLevel = spellInfo->BaseLevel;
             if (requiredLevel > bot->GetLevel())
+                continue;
+
+            // Tofu: a scoped tier enchants at any level, so hold it to what a player can get and what the item can take.
+            if (TofuGearTiers::Scoped(bot) && (!TofuTwink::EnchantObtainable(enchantSpell) || item->GetTemplate()->ItemLevel < spellInfo->BaseLevel))
                 continue;
 
             // disable next expansion enchantments
