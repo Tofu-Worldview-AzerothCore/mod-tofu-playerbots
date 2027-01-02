@@ -241,33 +241,8 @@ void LootObject::Refresh(Player* bot, ObjectGuid lootGUID)
 
 bool LootObject::IsNeededForQuest(Player* bot, uint32 itemId)
 {
-    for (int qs = 0; qs < MAX_QUEST_LOG_SIZE; ++qs)
-    {
-        uint32 questId = bot->GetQuestSlotQuestId(qs);
-        if (questId == 0)
-            continue;
-
-        QuestStatusData& qData = bot->getQuestStatusMap()[questId];
-        if (qData.Status != QUEST_STATUS_INCOMPLETE)
-            continue;
-
-        Quest const* qInfo = sObjectMgr->GetQuestTemplate(questId);
-        if (!qInfo)
-            continue;
-
-        for (int i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
-        {
-            if (!qInfo->RequiredItemCount[i] || (qInfo->RequiredItemCount[i] - qData.ItemCount[i]) <= 0)
-                continue;
-
-            if (qInfo->RequiredItemId[i] != itemId)
-                continue;
-
-            return true;
-        }
-    }
-
-    return false;
+    // Tofu: the core's own test, so items a quest wants only as a source (ItemDrop) count too.
+    return bot->HasQuestForItem(itemId);
 }
 
 WorldObject* LootObject::GetWorldObject(Player* bot)
