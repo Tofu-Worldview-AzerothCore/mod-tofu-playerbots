@@ -920,8 +920,13 @@ void PlayerbotFactory::Randomize(bool incremental)
     if (!incremental || !sPlayerbotAIConfig.EquipAndSpecPersistence ||
         bot->GetLevel() < sPlayerbotAIConfig.EquipAndSpecPersistenceLevel)
     {
-        uint32 specIndex = InitTalentsTree();
-        sRandomPlayerbotMgr.SetValue(bot->GetGUID().GetCounter(), "specNo", specIndex + 1);
+        if (tofuSpecNo >= 0)
+            InitTalentsBySpecNo(bot, tofuSpecNo, true);  // Tofu: stores specNo itself
+        else
+        {
+            uint32 specIndex = InitTalentsTree();
+            sRandomPlayerbotMgr.SetValue(bot->GetGUID().GetCounter(), "specNo", specIndex + 1);
+        }
     }
     if (botAI)
     {
@@ -968,7 +973,8 @@ void PlayerbotFactory::Randomize(bool incremental)
     if (!incremental || !sPlayerbotAIConfig.EquipAndSpecPersistence ||
         bot->GetLevel() < sPlayerbotAIConfig.EquipAndSpecPersistenceLevel)
     {
-        InitEquipment(incremental, incremental ? false : sPlayerbotAIConfig.TwoRoundsGearInit);
+        // Tofu: a forced spec always gets the second, refining gear round
+        InitEquipment(incremental, incremental ? false : tofuSpecNo >= 0 || sPlayerbotAIConfig.TwoRoundsGearInit);
     }
     // bot->SaveToDB(false, false);
     if (pmo)

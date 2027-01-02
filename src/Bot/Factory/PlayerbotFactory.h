@@ -63,6 +63,8 @@ public:
     static void Init();
     void Refresh();
     void Randomize(bool incremental);
+    // Tofu: the next Randomize takes this premade spec instead of rolling one, so the bot is geared for it at once.
+    void TofuForceSpec(int specNo) { tofuSpecNo = specNo; }
     static std::list<uint32> classQuestIds;
     void ClearEverything();
     void InitSkills();
@@ -237,6 +239,7 @@ private:
     uint32 gearScoreLimit;
     uint32 tofuTier = 0;  // Tofu: TofuGearTiers tier of a random bot geared with the random-bot defaults
     bool tofuStartOver = false;  // Tofu: set by TofuStartOver
+    int tofuSpecNo = -1;  // Tofu: set by TofuForceSpec
     static std::list<uint32> specialQuestIds;
     static std::unordered_map<uint32, std::vector<uint32>> trainerIdCache;
     static std::vector<uint32> enchantSpellIdCache;
