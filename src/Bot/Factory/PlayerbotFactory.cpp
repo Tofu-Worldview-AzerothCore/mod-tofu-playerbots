@@ -1136,7 +1136,7 @@ void PlayerbotFactory::Refresh()
     {
         InitTalentsTree(true, true, true);
     }
-    if (bot->GetLevel() >= sPlayerbotAIConfig.MinEnchantingBotLevel)
+    if (TofuGearTiers::Enchants(bot, tofuTier))  // Tofu: low gear tiers get no enchants or gems
         ApplyEnchantAndGemsNew();
     bot->DurabilityRepairAll(false, 1.0f, false);
     if (bot->isDead())
