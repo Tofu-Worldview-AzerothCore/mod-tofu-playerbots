@@ -77,7 +77,7 @@ bool RunsDailies(PlayerbotAI* botAI)
 }
 }  // namespace
 
-float UpgradeGain(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto)
+float UpgradeGain(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto, int32 randomPropertyId)
 {
     if (!bot || !botAI || !proto)
         return 0.0f;
@@ -130,7 +130,7 @@ float UpgradeGain(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto)
     else
         replaced = ScoreWorn(calculator, worn(slot), slot);
 
-    float const gain = calculator.CalculateItem(proto->ItemId, 0, slot) - replaced;
+    float const gain = calculator.CalculateItem(proto->ItemId, randomPropertyId, slot) - replaced;
     return gain > 0.0f ? gain : 0.0f;
 }
 

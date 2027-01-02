@@ -25,7 +25,8 @@ namespace TofuQuestReward
 // dual wielder the weaker hand, a two-hander the main hand and the off-hand together, and an off-hand item next to a
 // worn two-hander the two-hander. 0 when the bot cannot use or wear the item (level, proficiency, the core's equip
 // checks and every OnPlayerCanEquipItem hook, so challenge-mode and multibox binding rules apply) or it is no gain.
-float UpgradeGain(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto);
+// randomPropertyId is the random suffix or property of the item in hand; 0 for a reward not yet given.
+float UpgradeGain(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto, int32 randomPropertyId = 0);
 
 // The reward choice index to take: the biggest UpgradeGain, else the choice that sells for most (sell price times
 // count; for a bot running a dailies strategy, plus the average gold inside, MinMoneyLoot and MaxMoneyLoot, so it takes
